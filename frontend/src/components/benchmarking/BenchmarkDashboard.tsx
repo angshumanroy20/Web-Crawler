@@ -328,14 +328,14 @@ export const BenchmarkDashboard: React.FC<BenchmarkDashboardProps> = ({ refreshK
       <BenchmarkImportPanel loadedUniversities={universities} onChanged={loadSuite} />
 
       {/* Comparability Warnings */}
-      {suite && suite.comparability_summary.cohort_warnings.length > 0 && (
+      {(suite?.comparability_summary?.cohort_warnings || []).length > 0 && (
         <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
           <div className="flex items-center gap-2 font-semibold mb-1">
             <AlertTriangle className="h-4 w-4 text-amber-600" />
             Cohort Comparability &amp; Scan Equivalence Notices
           </div>
           <ul className="list-disc pl-5 space-y-0.5">
-            {suite.comparability_summary.cohort_warnings.map((w, i) => (
+            {(suite?.comparability_summary?.cohort_warnings || []).map((w, i) => (
               <li key={i}>{w}</li>
             ))}
           </ul>

@@ -17,12 +17,28 @@ from .models import UniversityDataset
 class BenchmarkManager:
     """Manages active university datasets for comparative benchmarking and ranking."""
 
-    def __init__(self, reports_root: str = "reports", db_path: str = DEFAULT_DB_PATH):
+    def __init__(self, reports_root: str = "reports", db_path: str = DEFAULT_DB_PATH, auto_load_workspace: bool = True):
         self.reports_root = reports_root
         self.db_path = db_path
         self._lock = threading.Lock()
         self._datasets: Dict[str, UniversityDataset] = {}
         self._cached_suite: Optional[Dict[str, Any]] = None
+        if auto_load_workspace:
+            self._auto_load_existing_bundles()
+
+    def _auto_load_existing_bundles(self) -> None:
+        """Pre-loads complete multi-engine scan bundles from reports/ on startup."""
+        try:
+            avail = discover_workspace_bundles(reports_root=self.reports_root, db_path=self.db_path)
+            run_ids = [
+                b["run_id"]
+                for b in avail
+                if b.get("report_files_count", 0) >= 6 or len(b.get("engines") or []) >= 2
+            ]
+            if run_ids:
+                self.import_from_workspace(run_ids)
+        except Exception:
+            pass
 
     def list_workspace_available(self) -> List[Dict[str, Any]]:
         return discover_workspace_bundles(reports_root=self.reports_root, db_path=self.db_path)

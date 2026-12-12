@@ -121,7 +121,16 @@ def score_and_rank_universities(university_summaries: List[Dict[str, Any]]) -> D
     comparability audit flags, and deterministic rankings across all universities.
     """
     if not university_summaries:
-        return {"ranked": [], "comparability_summary": {"fully_comparable": True, "warnings": []}, "methodology": METHODOLOGY_DOCUMENTATION}
+        return {
+            "ranked": [],
+            "comparability_summary": {
+                "fully_comparable": True,
+                "cohort_warnings": [],
+                "engines_observed": [],
+                "page_range": {"min": 0, "max": 0},
+            },
+            "methodology": METHODOLOGY_DOCUMENTATION,
+        }
 
     # Cohort reference checks for comparability
     engines_signatures = {tuple(sorted(u["scan_config"]["engines_present"])) for u in university_summaries}
