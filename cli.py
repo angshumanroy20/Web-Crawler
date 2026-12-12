@@ -118,14 +118,14 @@ def main(argv=None):
     # 2. CSV Batch
     p_batch = subparsers.add_parser("batch", help="Upload/read a CSV of URLs and scan all websites simultaneously")
     p_batch.add_argument("csv_file", help="Path to CSV file containing website URLs")
-    p_batch.add_argument("--concurrency", type=int, default=4, help="Simultaneous worker threads (default: 4)")
+    p_batch.add_argument("--concurrency", type=int, default=0, help="Simultaneous worker threads (0 = all websites simultaneously, default: 0)")
     p_batch.add_argument("--name", help="Optional batch name")
     add_shared_flags(p_batch)
 
     # 3. Inline multi-URL
     p_multi = subparsers.add_parser("multi", help="Scan multiple inline website URLs simultaneously")
     p_multi.add_argument("urls", nargs="+", help="Two or more website URLs separated by spaces")
-    p_multi.add_argument("--concurrency", type=int, default=4, help="Simultaneous worker threads (default: 4)")
+    p_multi.add_argument("--concurrency", type=int, default=0, help="Simultaneous worker threads (0 = all websites simultaneously, default: 0)")
     p_multi.add_argument("--name", help="Optional batch name")
     add_shared_flags(p_multi)
 

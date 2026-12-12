@@ -26,6 +26,8 @@ export interface ParsedCsvResponse {
   entries: CsvEntry[];
   invalid: Array<{ row: number; raw: string; reason: string }>;
   headers: string[];
+  detected_url_column?: string;
+  total_columns?: number;
 }
 
 export interface BatchRecord {

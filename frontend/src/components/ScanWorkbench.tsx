@@ -80,7 +80,8 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
 
   // Single URL state
   const [singleUrl, setSingleUrl] = useState("");
-  const [singleMaxPages, setSingleMaxPages] = useState(25);
+  const [singleMaxPagesInput, setSingleMaxPagesInput] = useState("25");
+  const [singleUnlimited, setSingleUnlimited] = useState(false);
   const [singleDelay, setSingleDelay] = useState(0.3);
   const [singleEngine, setSingleEngine] = useState<EngineMode>("both");
   const [singleRunWcag, setSingleRunWcag] = useState(true);
@@ -93,11 +94,15 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
   const [csvEntries, setCsvEntries] = useState<CsvEntry[]>([]);
   const [invalidRows, setInvalidRows] = useState<Array<{ row: number; raw: string; reason: string }>>([]);
   const [csvFileLabel, setCsvFileLabel] = useState("");
+  const [detectedUrlCol, setDetectedUrlCol] = useState("");
+  const [totalCsvCols, setTotalCsvCols] = useState(0);
   const [showPaste, setShowPaste] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [batchName, setBatchName] = useState("");
-  const [concurrency, setConcurrency] = useState(0);
-  const [multiMaxPages, setMultiMaxPages] = useState(10);
+  const [allParallelWorkers, setAllParallelWorkers] = useState(true);
+  const [concurrencyInput, setConcurrencyInput] = useState("10");
+  const [multiMaxPagesInput, setMultiMaxPagesInput] = useState("10");
+  const [multiUnlimited, setMultiUnlimited] = useState(false);
   const [multiDelay, setMultiDelay] = useState(0.3);
   const [multiEngine, setMultiEngine] = useState<EngineMode>("both");
   const [multiRunWcag, setMultiRunWcag] = useState(true);
@@ -145,6 +150,8 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
       setCsvEntries(parsed.entries || []);
       setInvalidRows(parsed.invalid || []);
       setCsvFileLabel(file.name);
+      setDetectedUrlCol(parsed.detected_url_column || "");
+      setTotalCsvCols(parsed.total_columns || 0);
       if (!batchName.trim()) {
         setBatchName(`CSV Batch: ${file.name}`);
       }
@@ -161,6 +168,8 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
       setCsvEntries(parsed.entries || []);
       setInvalidRows(parsed.invalid || []);
       setCsvFileLabel("Pasted CSV list");
+      setDetectedUrlCol(parsed.detected_url_column || "");
+      setTotalCsvCols(parsed.total_columns || 0);
     } catch (err) {
       setFeedback({ ok: false, text: (err as Error).message });
     }
@@ -172,8 +181,9 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
+      const parsedSingleMax = Math.max(1, parseInt(singleMaxPagesInput, 10) || 25);
       const options: ScanOptions = {
-        max_pages: singleMaxPages,
+        max_pages: singleUnlimited ? 0 : parsedSingleMax,
         delay: singleDelay,
         run_wcag: singleRunWcag,
         engine: singleEngine,
@@ -197,15 +207,17 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
+      const parsedMultiMax = Math.max(1, parseInt(multiMaxPagesInput, 10) || 10);
+      const workersVal = allParallelWorkers ? 0 : Math.max(1, parseInt(concurrencyInput, 10) || csvEntries.length);
       const options: ScanOptions = {
-        max_pages: multiMaxPages,
+        max_pages: multiUnlimited ? 0 : parsedMultiMax,
         delay: multiDelay,
         run_wcag: multiRunWcag,
         engine: multiEngine,
         exact_domain: !multiSubdomains,
         ignore_robots: multiIgnoreRobots,
       };
-      const res = await api.startBatchScan(csvEntries, options, batchName.trim(), concurrency);
+      const res = await api.startBatchScan(csvEntries, options, batchName.trim(), workersVal);
       onSelectBatch(res.batch_id);
       setFeedback({
         ok: true,
@@ -279,19 +291,32 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-3 pt-1">
                   <div>
-                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Max Pages</label>
-                    <select
-                      value={singleMaxPages}
-                      onChange={(e) => setSingleMaxPages(Number(e.target.value))}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-                    >
-                      <option value={1}>1 page (Homepage)</option>
-                      <option value={10}>Up to 10 pages</option>
-                      <option value={25}>Up to 25 pages</option>
-                      <option value={50}>Up to 50 pages</option>
-                      <option value={100}>Up to 100 pages</option>
-                      <option value={0}>Unlimited</option>
-                    </select>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="single-max-pages" className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                        Max Pages
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={singleUnlimited}
+                          onChange={(e) => setSingleUnlimited(e.target.checked)}
+                          className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        Unlimited
+                      </label>
+                    </div>
+                    <input
+                      id="single-max-pages"
+                      type="number"
+                      min={1}
+                      step={1}
+                      disabled={singleUnlimited}
+                      required={!singleUnlimited}
+                      value={singleUnlimited ? "" : singleMaxPagesInput}
+                      placeholder={singleUnlimited ? "Unlimited pages" : "Enter pages (e.g. 25)"}
+                      onChange={(e) => setSingleMaxPagesInput(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-sm disabled:bg-zinc-100 disabled:text-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:disabled:bg-zinc-900"
+                    />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Delay (seconds)</label>
@@ -417,9 +442,7 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
                     Drop your website URLs CSV here, or <span className="text-indigo-600 dark:text-indigo-400 underline">browse file</span>
                   </p>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-xl">
-                    Accepts a <code className="px-1 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800">url</code> /{" "}
-                    <code className="px-1 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800">website</code> column or a plain list of URLs.
-                    All websites run simultaneously and produce separate reports.
+                    Accepts <strong>any CSV format</strong> &mdash; automatically detects and extracts website URLs even when extra columns (names, emails, states, ranks, etc.) are present or column names vary.
                   </p>
                 </div>
 
@@ -459,9 +482,15 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
 
                 {csvEntries.length > 0 && (
                   <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden">
-                    <div className="flex items-center justify-between bg-zinc-50 px-3 py-2 text-xs border-b border-zinc-200 dark:bg-zinc-950 dark:border-zinc-800">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold">{csvEntries.length} valid website URLs queued</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-50 px-3 py-2 text-xs border-b border-zinc-200 dark:bg-zinc-950 dark:border-zinc-800">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold">{csvEntries.length} valid website URLs extracted</span>
+                        {detectedUrlCol && (
+                          <Badge variant="info">
+                            Column: {detectedUrlCol}
+                            {totalCsvCols > 1 ? ` (of ${totalCsvCols} cols)` : ""}
+                          </Badge>
+                        )}
                         {invalidRows.length > 0 && <Badge variant="warning">{invalidRows.length} skipped</Badge>}
                       </div>
                       <Button
@@ -472,6 +501,8 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
                           setCsvEntries([]);
                           setInvalidRows([]);
                           setCsvFileLabel("");
+                          setDetectedUrlCol("");
+                          setTotalCsvCols(0);
                           if (fileInputRef.current) fileInputRef.current.value = "";
                         }}
                       >
@@ -526,34 +557,66 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Parallel Workers</label>
-                    <select
-                      value={concurrency}
-                      onChange={(e) => setConcurrency(Number(e.target.value))}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-                    >
-                      <option value={0}>Auto (up to 8 parallel)</option>
-                      <option value={2}>2 simultaneous</option>
-                      <option value={4}>4 simultaneous</option>
-                      <option value={6}>6 simultaneous</option>
-                      <option value={8}>8 simultaneous</option>
-                      <option value={12}>12 simultaneous</option>
-                    </select>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="multi-workers" className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                        Parallel Workers
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allParallelWorkers}
+                          onChange={(e) => setAllParallelWorkers(e.target.checked)}
+                          className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        All ({csvEntries.length || "N"})
+                      </label>
+                    </div>
+                    <input
+                      id="multi-workers"
+                      type="number"
+                      min={1}
+                      step={1}
+                      disabled={allParallelWorkers}
+                      required={!allParallelWorkers}
+                      value={allParallelWorkers ? "" : concurrencyInput}
+                      placeholder={
+                        allParallelWorkers
+                          ? csvEntries.length
+                            ? `All ${csvEntries.length} at once (no limit)`
+                            : "All sites simultaneously"
+                          : "Enter worker count"
+                      }
+                      onChange={(e) => setConcurrencyInput(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-sm disabled:bg-zinc-100 disabled:text-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:disabled:bg-zinc-900"
+                    />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Max Pages / Site</label>
-                    <select
-                      value={multiMaxPages}
-                      onChange={(e) => setMultiMaxPages(Number(e.target.value))}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-                    >
-                      <option value={1}>1 page</option>
-                      <option value={5}>Up to 5 pages</option>
-                      <option value={10}>Up to 10 pages</option>
-                      <option value={25}>Up to 25 pages</option>
-                      <option value={50}>Up to 50 pages</option>
-                      <option value={0}>Unlimited</option>
-                    </select>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="multi-max-pages" className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                        Max Pages / Site
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={multiUnlimited}
+                          onChange={(e) => setMultiUnlimited(e.target.checked)}
+                          className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        Unlimited
+                      </label>
+                    </div>
+                    <input
+                      id="multi-max-pages"
+                      type="number"
+                      min={1}
+                      step={1}
+                      disabled={multiUnlimited}
+                      required={!multiUnlimited}
+                      value={multiUnlimited ? "" : multiMaxPagesInput}
+                      placeholder={multiUnlimited ? "Unlimited pages" : "Enter pages (e.g. 10)"}
+                      onChange={(e) => setMultiMaxPagesInput(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-sm disabled:bg-zinc-100 disabled:text-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:disabled:bg-zinc-900"
+                    />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Delay (s)</label>

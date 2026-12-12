@@ -6,6 +6,7 @@ and isolates each URL's reports under reports/<run_id>/.
 import csv
 import io
 import os
+import re
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -30,115 +31,258 @@ from wcag_scan import run_scan
 REPORTS_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 
 
+_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+_TLD_RE = re.compile(r"^(?:[a-z]{2,24}|xn--[a-z0-9]{2,})$")
+_URL_HEADER_WORDS = {
+    "url", "urls", "website", "websites", "site", "sites", "domain", "domains",
+    "link", "links", "target", "start_url", "homepage", "home_page", "portal",
+    "web_url", "website_url", "site_url", "web_address", "address", "uri", "href", "web",
+}
+_NON_URL_HEADER_KEYWORDS = ("email", "e-mail", "mail", "phone", "mobile", "fax", "contact", "pincode", "zip")
+_META_HEADER_WORDS = {
+    "label", "name", "title", "site_name", "university", "university_name",
+    "institution", "college", "school", "organization", "org", "max_pages",
+    "pages", "limit", "delay", "politeness_delay", "exact_domain", "ignore_robots",
+    "id", "sno", "sl", "slno", "sr", "srno", "rank", "state", "city", "country", "type",
+}
+
+
 def normalize_input_url(raw):
     """Normalizes a user-supplied URL or domain string; returns None if invalid."""
     if not raw:
         return None
-    val = str(raw).strip().strip('"').strip("'")
+    val = str(raw).strip().strip('"').strip("'").strip()
     if not val or val.startswith("#"):
         return None
-    if not val.startswith(("http://", "https://")):
+    # Reject emails, spaces, sentences, or multi-word prose
+    if "@" in val or any(ch.isspace() for ch in val):
+        return None
+
+    explicit_scheme = val.lower().startswith(("http://", "https://"))
+    if not explicit_scheme:
+        # Reject plain numbers/decimals like "3.14", "10.5", "192.168"
+        if re.fullmatch(r"[\d.,:+-]+", val):
+            return None
         val = "https://" + val
+
     parsed = urlparse(val)
-    if not parsed.netloc or "." not in parsed.netloc and "localhost" not in parsed.netloc:
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host or host.startswith(".") or ".." in host:
+        return None
+
+    if host == "localhost" or _IPV4_RE.match(host):
+        if not explicit_scheme and host != "localhost":
+            return None
+        return normalize(val)
+
+    if "." not in host:
+        return None
+    labels = host.split(".")
+    if any(not lbl or not re.fullmatch(r"[a-z0-9-]+", lbl) for lbl in labels):
+        return None
+    if not _TLD_RE.match(labels[-1]):
         return None
     return normalize(val)
 
 
+def _header_matches_url(col_name):
+    norm = re.sub(r"[\s\-]+", "_", col_name.strip().lower())
+    if not norm:
+        return False
+    if any(bad in norm for bad in _NON_URL_HEADER_KEYWORDS):
+        return False
+    if norm in _URL_HEADER_WORDS:
+        return True
+    return bool(re.search(r"(^|_)(url|website|web_?site|homepage|portal|domain|link|uri|href)($|_)", norm))
+
+
+def _url_cell_score(cell):
+    norm = normalize_input_url(cell)
+    if not norm:
+        return 0
+    raw = cell.strip().lower()
+    if raw.startswith(("http://", "https://")):
+        return 3
+    if raw.startswith("www."):
+        return 2
+    return 1
+
+
 def parse_urls_from_csv(csv_text):
     """
-    Parses website URLs from an uploaded CSV string.
-    Supports:
-      - Headered CSV with a column named url / urls / website / site / domain / link / target
-      - Headerless CSV (reads first column)
-      - Optional per-row overrides: max_pages, delay, exact_domain, ignore_robots, label
-    Returns a dict with parsed valid entries, invalid rows, and detected columns.
+    Parses website URLs from ANY CSV file even when additional columns exist or column
+    names/positions vary. Automatically detects delimiters, headers, URL columns,
+    and falls back cleanly across row cells when needed.
+    Returns entries, invalid rows, headers, detected_url_column, and total_columns.
     """
     if not csv_text or not csv_text.strip():
-        return {"entries": [], "invalid": [], "headers": []}
+        return {"entries": [], "invalid": [], "headers": [], "detected_url_column": "", "total_columns": 0}
 
-    # Strip UTF-8 BOM if present
     cleaned = csv_text.lstrip("\ufeff").strip()
-    reader = csv.reader(io.StringIO(cleaned))
+    sample = cleaned[:4096]
+    delimiter = ","
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+        delimiter = dialect.delimiter
+    except csv.Error:
+        pass
+
+    reader = csv.reader(io.StringIO(cleaned), delimiter=delimiter)
     rows = [r for r in reader if any(cell.strip() for cell in r)]
     if not rows:
-        return {"entries": [], "invalid": [], "headers": []}
+        return {"entries": [], "invalid": [], "headers": [], "detected_url_column": "", "total_columns": 0}
 
-    url_header_names = {"url", "urls", "website", "websites", "site", "sites", "domain", "link", "target", "start_url"}
-    first_row_lower = [c.strip().lower() for c in rows[0]]
+    max_cols = max(len(r) for r in rows)
+    first_row_raw = [c.strip() for c in rows[0]]
+    first_row_lower = [c.lower() for c in first_row_raw]
 
-    url_col_idx = 0
-    has_header = False
-    headers = []
+    header_matched_url_cols = [idx for idx, col in enumerate(first_row_lower) if _header_matches_url(col)]
+    first_row_has_url = any(_url_cell_score(c) >= 2 or (normalize_input_url(c) is not None and "." in c) for c in first_row_raw)
+    later_rows_have_url = any(
+        normalize_input_url(c) is not None
+        for r in rows[1:min(len(rows), 25)]
+        for c in r
+    )
+    has_known_meta_header = any(
+        re.sub(r"[\s\-]+", "_", col) in _META_HEADER_WORDS or any(k in col for k in ("name", "university", "college", "institution", "email", "pages", "limit", "state", "rank"))
+        for col in first_row_lower if col
+    )
 
-    for idx, col in enumerate(first_row_lower):
-        if col in url_header_names:
-            url_col_idx = idx
-            has_header = True
-            headers = first_row_lower
-            break
+    has_header = bool(
+        header_matched_url_cols
+        or (len(rows) > 1 and has_known_meta_header and not first_row_has_url)
+        or (len(rows) > 1 and not first_row_has_url and later_rows_have_url)
+    )
 
-    # Also detect header if first cell clearly isn't a URL and looks like a label
-    if not has_header and len(rows) > 1:
-        first_cell = rows[0][0].strip()
-        if first_cell.isalpha() and "." not in first_cell and "localhost" not in first_cell.lower():
-            has_header = True
-            headers = first_row_lower
-
+    headers = first_row_lower if has_header else []
+    headers_display = first_row_raw if has_header else []
     data_rows = rows[1:] if has_header else rows
 
-    def col_val(row, names, default=None):
+    # Content-based URL column detection (works even if headers are absent or arbitrary like "Col A, Col B, Col C")
+    col_scores = [0] * max_cols
+    col_hits = [0] * max_cols
+    for r in data_rows[:100]:
+        for c_idx in range(min(len(r), max_cols)):
+            hdr = headers[c_idx] if c_idx < len(headers) else ""
+            if hdr and any(bad in hdr for bad in _NON_URL_HEADER_KEYWORDS):
+                continue
+            sc = _url_cell_score(r[c_idx])
+            if sc > 0:
+                col_scores[c_idx] += sc
+                col_hits[c_idx] += 1
+
+    if header_matched_url_cols:
+        # Prefer matched header that actually contains URLs; otherwise first matched URL header
+        url_col_idx = max(header_matched_url_cols, key=lambda idx: (col_scores[idx], -idx))
+    elif any(s > 0 for s in col_scores):
+        url_col_idx = max(range(max_cols), key=lambda idx: (col_scores[idx], col_hits[idx], -idx))
+    else:
+        url_col_idx = 0
+
+    def find_col(row, aliases, substr_keywords=()):
         if not headers:
-            return default
-        for name in names:
-            if name in headers:
-                i = headers.index(name)
-                if i < len(row) and row[i].strip() != "":
-                    return row[i].strip()
-        return default
+            return None
+        for alias in aliases:
+            for idx, h in enumerate(headers):
+                norm_h = re.sub(r"[\s\-]+", "_", h)
+                if norm_h == alias and idx < len(row) and row[idx].strip():
+                    return row[idx].strip()
+        if substr_keywords:
+            for idx, h in enumerate(headers):
+                if idx == url_col_idx:
+                    continue
+                if any(bad in h for bad in _NON_URL_HEADER_KEYWORDS):
+                    continue
+                if any(kw in h for kw in substr_keywords) and idx < len(row) and row[idx].strip():
+                    val = row[idx].strip()
+                    if not val.lower().startswith(("http://", "https://")):
+                        return val
+        return None
 
     seen_urls = set()
     entries = []
     invalid = []
 
     for row_num, row in enumerate(data_rows, start=2 if has_header else 1):
-        raw_url = row[url_col_idx].strip() if url_col_idx < len(row) else ""
-        if not raw_url:
-            continue
-        norm_url = normalize_input_url(raw_url)
+        primary_raw = row[url_col_idx].strip() if url_col_idx < len(row) else ""
+        raw_url = primary_raw
+        norm_url = normalize_input_url(primary_raw) if primary_raw else None
+
+        # Row-level fallback: scan other non-email columns if primary cell was empty or invalid
         if not norm_url:
-            invalid.append({"row": row_num, "raw": raw_url, "reason": "Invalid website URL or domain"})
+            best_sc = 0
+            for idx, cell in enumerate(row):
+                if idx == url_col_idx:
+                    continue
+                hdr = headers[idx] if idx < len(headers) else ""
+                if hdr and any(bad in hdr for bad in _NON_URL_HEADER_KEYWORDS):
+                    continue
+                sc = _url_cell_score(cell)
+                if sc > best_sc:
+                    candidate = normalize_input_url(cell)
+                    if candidate:
+                        best_sc = sc
+                        norm_url = candidate
+                        raw_url = cell.strip()
+
+        if not norm_url:
+            if primary_raw:
+                invalid.append({"row": row_num, "raw": primary_raw, "reason": "No valid website URL found in row"})
             continue
+
         if norm_url in seen_urls:
             continue
         seen_urls.add(norm_url)
 
         entry = {"row": row_num, "url": norm_url, "raw_url": raw_url}
-        label = col_val(row, ["label", "name", "title", "site_name"])
+        label = find_col(
+            row,
+            ["label", "name", "title", "site_name", "university", "university_name", "institution", "college", "school", "organization"],
+            substr_keywords=("university", "institution", "college", "school", "name", "label", "title"),
+        )
         if label:
             entry["label"] = label
-        mp = col_val(row, ["max_pages", "pages", "limit"])
+
+        mp = find_col(row, ["max_pages", "pages", "limit", "page_limit"])
         if mp is not None:
-            try:
-                entry["max_pages"] = max(0, int(mp))
-            except ValueError:
-                pass
-        dly = col_val(row, ["delay", "politeness_delay"])
+            if mp.lower() in ("unlimited", "all", "inf", "none"):
+                entry["max_pages"] = 0
+            else:
+                try:
+                    entry["max_pages"] = max(0, int(mp))
+                except ValueError:
+                    pass
+
+        dly = find_col(row, ["delay", "politeness_delay"])
         if dly is not None:
             try:
                 entry["delay"] = max(0.0, float(dly))
             except ValueError:
                 pass
-        exact = col_val(row, ["exact_domain"])
+
+        exact = find_col(row, ["exact_domain"])
         if exact is not None:
             entry["exact_domain"] = exact.lower() in ("1", "true", "yes")
-        ign = col_val(row, ["ignore_robots"])
+
+        ign = find_col(row, ["ignore_robots"])
         if ign is not None:
             entry["ignore_robots"] = ign.lower() in ("1", "true", "yes")
 
         entries.append(entry)
 
-    return {"entries": entries, "invalid": invalid, "headers": headers}
+    detected_label = (
+        headers_display[url_col_idx]
+        if url_col_idx < len(headers_display) and headers_display[url_col_idx]
+        else f"Column {url_col_idx + 1}"
+    )
+
+    return {
+        "entries": entries,
+        "invalid": invalid,
+        "headers": headers,
+        "detected_url_column": detected_label,
+        "total_columns": max_cols,
+    }
 
 
 class AuditManager:
@@ -282,8 +426,12 @@ class AuditManager:
         if not clean_entries:
             raise ValueError("No valid URLs remained after validation.")
 
-        workers = concurrency or options.get("concurrency") or min(len(clean_entries), 6)
-        workers = max(1, min(int(workers), 16, len(clean_entries)))
+        raw_conc = concurrency if concurrency not in (None, "") else options.get("concurrency")
+        if raw_conc is None or int(raw_conc) <= 0:
+            # 0 / unset runs all websites in the batch simultaneously without any cap
+            workers = len(clean_entries)
+        else:
+            workers = max(1, min(int(raw_conc), len(clean_entries)))
 
         name = batch_name or f"Multi-Website CSV Audit ({len(clean_entries)} sites)"
         batch_id = create_batch(
@@ -342,10 +490,10 @@ class AuditManager:
         cancel_ev = self._cancel_events.get(run_id)
 
         max_pages = entry.get("max_pages", global_options.get("max_pages", 25))
-        if max_pages is not None and int(max_pages) <= 0:
+        if max_pages is None or int(max_pages) <= 0:
             max_pages = None
         else:
-            max_pages = int(max_pages) if max_pages is not None else 25
+            max_pages = int(max_pages)
 
         delay = float(entry.get("delay", global_options.get("delay", 0.3)))
         include_sub = not bool(entry.get("exact_domain", global_options.get("exact_domain", False)))

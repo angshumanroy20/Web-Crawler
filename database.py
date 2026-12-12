@@ -39,8 +39,9 @@ IMPACT_ORDER = {
 
 def get_connection(db_path=DEFAULT_DB_PATH):
     """Establishes SQLite connection with WAL mode, timeout, row factory, and foreign keys enabled."""
-    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn = sqlite3.connect(db_path, timeout=60.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 60000")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
