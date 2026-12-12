@@ -12,6 +12,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Trophy,
   UploadCloud,
 } from "lucide-react";
 import { api } from "../lib/api";
@@ -41,6 +42,7 @@ interface ScanWorkbenchProps {
   onOpenReport: (runId: string) => void;
   onOpenConsoleForRun: (runId: string) => void;
   onOpenAnalytics: () => void;
+  onBenchmarkBatch?: (runIds: string[]) => Promise<void>;
 }
 
 function statusBadgeVariant(status: string): "success" | "active" | "warning" | "danger" | "neutral" {
@@ -71,8 +73,10 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
   onOpenReport,
   onOpenConsoleForRun,
   onOpenAnalytics,
+  onBenchmarkBatch,
 }) => {
   const [launcherMode, setLauncherMode] = useState<"single" | "multi">("single");
+  const [benchmarkBusy, setBenchmarkBusy] = useState(false);
 
   // Single URL state
   const [singleUrl, setSingleUrl] = useState("");
@@ -349,6 +353,26 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
 
             {/* Multi-Website CSV Upload Form */}
             <TabsContent value="multi" className="mt-0">
+              {onBenchmarkBatch && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs dark:border-indigo-900/60 dark:bg-indigo-950/25">
+                  <div className="flex items-center gap-2 text-indigo-900 dark:text-indigo-200">
+                    <Trophy className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                    <span>
+                      Already have 12-file university WCAG scan bundles? Compare, score, and rank universities directly in the{" "}
+                      <strong>University Benchmarking Platform</strong>.
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void onBenchmarkBatch([])}
+                  >
+                    <Trophy className="h-3.5 w-3.5 text-indigo-600" />
+                    Open Benchmarking &amp; Ranking
+                  </Button>
+                </div>
+              )}
               <form onSubmit={handleMultiSubmit} className="space-y-4">
                 <div
                   onClick={() => fileInputRef.current?.click()}
@@ -648,6 +672,28 @@ export const ScanWorkbench: React.FC<ScanWorkbenchProps> = ({
             <Button variant="outline" size="sm" onClick={onOpenAnalytics}>
               View Progress Charts
             </Button>
+            {onBenchmarkBatch && scopedRuns.some((r) => (r.status || "").toLowerCase() === "completed") && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={benchmarkBusy}
+                onClick={async () => {
+                  const ids = scopedRuns
+                    .filter((r) => (r.status || "").toLowerCase() === "completed")
+                    .map((r) => r.run_id);
+                  if (!ids.length) return;
+                  setBenchmarkBusy(true);
+                  try {
+                    await onBenchmarkBatch(ids);
+                  } finally {
+                    setBenchmarkBusy(false);
+                  }
+                }}
+              >
+                {benchmarkBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trophy className="h-3.5 w-3.5 text-indigo-600" />}
+                Benchmark &amp; Rank Scope ({scopedRuns.filter((r) => (r.status || "").toLowerCase() === "completed").length})
+              </Button>
+            )}
             {selectedBatch && (
               <a
                 href={`/api/batches/${encodeURIComponent(selectedBatch.batch_id)}/download-zip`}

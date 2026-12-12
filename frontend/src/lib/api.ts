@@ -6,6 +6,7 @@ import type {
   RunReportResponse,
   ScanOptions,
 } from "../types/audit";
+import type { BenchmarkSuiteResponse, BenchmarkUniversity, WorkspaceBundleInfo } from "../types/benchmark";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -67,5 +68,57 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ command }),
     }),
+
+  getWorkspaceBundles: () => requestJson<{ available: WorkspaceBundleInfo[] }>("/api/benchmark/workspace"),
+
+  getBenchmarkSuite: () => requestJson<BenchmarkSuiteResponse>("/api/benchmark/analyze"),
+
+  getBenchmarkUniversity: (datasetId: string) =>
+    requestJson<{ university: BenchmarkUniversity }>(`/api/benchmark/university/${encodeURIComponent(datasetId)}`),
+
+  importWorkspaceBundles: (runIds: string[], nameOverrides?: Record<string, string>) =>
+    requestJson<{ imported: any[]; duplicates: any[]; errors: any[]; total_loaded: number }>(
+      "/api/benchmark/import-workspace",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_ids: runIds, name_overrides: nameOverrides || {} }),
+      }
+    ),
+
+  importUploadedReports: (files: FileList | File[], universityName?: string) => {
+    const fd = new FormData();
+    const relPaths: string[] = [];
+    Array.from(files).forEach((f) => {
+      fd.append("files", f);
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+      relPaths.push(rel);
+    });
+    fd.append("relative_paths", JSON.stringify(relPaths));
+    if (universityName && universityName.trim()) {
+      fd.append("university_name", universityName.trim());
+    }
+    return requestJson<{
+      imported: any[];
+      duplicates: any[];
+      rejected_files: any[];
+      invalid_bundles: any[];
+      total_loaded: number;
+    }>("/api/benchmark/import-files", { method: "POST", body: fd });
+  },
+
+  renameBenchmarkUniversity: (datasetId: string, universityName: string) =>
+    requestJson<{ updated: boolean }>(`/api/benchmark/university/${encodeURIComponent(datasetId)}/rename`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ university_name: universityName }),
+    }),
+
+  removeBenchmarkUniversity: (datasetId: string) =>
+    requestJson<{ removed: boolean }>(`/api/benchmark/university/${encodeURIComponent(datasetId)}/remove`, {
+      method: "POST",
+    }),
+
+  clearBenchmark: () => requestJson<{ cleared: boolean }>("/api/benchmark/clear", { method: "POST" }),
 };
 

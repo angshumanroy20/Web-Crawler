@@ -19,6 +19,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from audit_runner import AuditManager, parse_urls_from_csv
+from benchmarking.exporter import (
+    export_comparative_pdf_bytes,
+    export_consolidated_csv_bytes,
+    export_cross_engine_csv_bytes,
+    export_principles_csv_bytes,
+    export_ranking_csv_bytes,
+    export_severity_csv_bytes,
+    export_university_html,
+    export_university_zip_bytes,
+)
+from benchmarking.session import BenchmarkManager
 from database import (
     DEFAULT_DB_PATH,
     get_analytics_summary,
@@ -236,6 +247,7 @@ def parse_multipart_form(content_type, body_bytes):
     msg = BytesParser(policy=email_default).parsebytes(raw_msg)
     fields = {}
     files = {}
+    files_list = []
     if msg.is_multipart():
         for part in msg.iter_parts():
             disp = part.get("Content-Disposition", "")
@@ -248,16 +260,21 @@ def parse_multipart_form(content_type, body_bytes):
             filename_match = re.search(r'filename="([^"]*)"', disp)
             payload = part.get_payload(decode=True) or b""
             if filename_match:
-                files[field_name] = {
+                fobj = {
+                    "field": field_name,
                     "filename": filename_match.group(1),
                     "content": payload,
                 }
+                files[field_name] = fobj
+                files_list.append(fobj)
             else:
                 fields[field_name] = payload.decode("utf-8", errors="replace")
-    return fields, files
+    return fields, files, files_list
 
 
-def create_handler(manager: AuditManager):
+def create_handler(manager: AuditManager, benchmark_manager: BenchmarkManager = None):
+    if benchmark_manager is None:
+        benchmark_manager = BenchmarkManager(reports_root=manager.reports_root, db_path=manager.db_path)
     class DashboardHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -325,6 +342,103 @@ def create_handler(manager: AuditManager):
                 qs = parse_qs(parsed.query)
                 batch_id = qs.get("batch_id", [None])[0] or None
                 return self._send_json(HTTPStatus.OK, get_analytics_summary(manager.db_path, batch_id=batch_id))
+
+            if path == "/api/benchmark/workspace":
+                return self._send_json(HTTPStatus.OK, {
+                    "available": benchmark_manager.list_workspace_available(),
+                })
+
+            if path == "/api/benchmark/analyze":
+                return self._send_json(HTTPStatus.OK, benchmark_manager.get_suite())
+
+            m_b_univ = re.fullmatch(r"/api/benchmark/university/([^/]+)", path)
+            if m_b_univ:
+                did = m_b_univ.group(1)
+                detail = benchmark_manager.get_university_detail(did)
+                if not detail:
+                    return self._send_json(HTTPStatus.NOT_FOUND, {"error": "University dataset not found"})
+                return self._send_json(HTTPStatus.OK, detail)
+
+            m_b_uexp = re.fullmatch(r"/api/benchmark/export/university/([^/]+)/([^/]+)", path)
+            if m_b_uexp:
+                did, fmt = m_b_uexp.group(1), m_b_uexp.group(2)
+                detail = benchmark_manager.get_university_detail(did)
+                if not detail:
+                    return self._send_json(HTTPStatus.NOT_FOUND, {"error": "University dataset not found"})
+                u = detail["university"]
+                slug = safe_folder_slug(u["website_url"], u["scan_config"]["scan_run_id"])
+                if fmt == "html":
+                    return self._send_bytes(
+                        HTTPStatus.OK,
+                        export_university_html(u).encode("utf-8"),
+                        "text/html; charset=utf-8",
+                        {"Content-Disposition": f'inline; filename="{slug}_benchmark_report.html"'},
+                    )
+                if fmt == "json":
+                    return self._send_bytes(
+                        HTTPStatus.OK,
+                        json.dumps(u, indent=2, ensure_ascii=False).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        {"Content-Disposition": f'attachment; filename="{slug}_benchmark_metrics.json"'},
+                    )
+                if fmt == "zip":
+                    return self._send_bytes(
+                        HTTPStatus.OK,
+                        export_university_zip_bytes(u),
+                        "application/zip",
+                        {"Content-Disposition": f'attachment; filename="{slug}_benchmark_bundle.zip"'},
+                    )
+                return self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Unknown format: {fmt}"})
+
+            m_b_exp = re.fullmatch(r"/api/benchmark/export/([^/]+)", path)
+            if m_b_exp:
+                kind = m_b_exp.group(1)
+                suite = benchmark_manager.get_suite()
+                if not suite.get("universities"):
+                    return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "No universities loaded in benchmark."})
+                if kind == "ranking_csv":
+                    return self._send_bytes(
+                        HTTPStatus.OK,
+                        export_ranking_csv_bytes(suite),
+                        "text/csv; charset=utf-8",
+                        {"Content-Disposition": 'attachment; filename="university_accessibility_ranking.csv"'},
+                    )
+                if kind == "severity_csv":
+                    return self._send_bytes(
+                        HTTPStatus.OK,
+                        export_severity_csv_bytes(suite),
+                        "text/csv; charset=utf-8",
+                        {"Content-Disposition": 'attachment; filename="university_severity_comparison.csv"'},
+                    )
+                if kind == "principles_csv":
+                    return self._send_bytes(
+                        HTTPStatus.OK,
+                        export_principles_csv_bytes(suite),
+                        "text/csv; charset=utf-8",
+                        {"Content-Disposition": 'attachment; filename="university_wcag_principles.csv"'},
+                    )
+                if kind == "consolidated_csv":
+                    return self._send_bytes(
+                        HTTPStatus.OK,
+                        export_consolidated_csv_bytes(suite),
+                        "text/csv; charset=utf-8",
+                        {"Content-Disposition": 'attachment; filename="university_consolidated_findings.csv"'},
+                    )
+                if kind == "cross_engine_csv":
+                    return self._send_bytes(
+                        HTTPStatus.OK,
+                        export_cross_engine_csv_bytes(suite),
+                        "text/csv; charset=utf-8",
+                        {"Content-Disposition": 'attachment; filename="university_cross_engine_comparison.csv"'},
+                    )
+                if kind == "comparative_pdf":
+                    return self._send_bytes(
+                        HTTPStatus.OK,
+                        export_comparative_pdf_bytes(suite),
+                        "application/pdf",
+                        {"Content-Disposition": 'attachment; filename="university_accessibility_benchmark_report.pdf"'},
+                    )
+                return self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Unknown benchmark export: {kind}"})
 
             if path == "/api/sample-csv":
                 return self._send_bytes(
@@ -460,7 +574,7 @@ def create_handler(manager: AuditManager):
                     ctype = self.headers.get("Content-Type", "")
                     body = self._read_body()
                     if "multipart/form-data" in ctype:
-                        _, files = parse_multipart_form(ctype, body)
+                        _, files, _ = parse_multipart_form(ctype, body)
                         file_obj = files.get("file") or next(iter(files.values()), None)
                         if not file_obj:
                             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "No CSV file uploaded."})
@@ -490,7 +604,7 @@ def create_handler(manager: AuditManager):
                     body = self._read_body()
 
                     if "multipart/form-data" in ctype:
-                        fields, files = parse_multipart_form(ctype, body)
+                        fields, files, _ = parse_multipart_form(ctype, body)
                         file_obj = files.get("file") or next(iter(files.values()), None)
                         if not file_obj:
                             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "No CSV file provided."})
@@ -522,6 +636,49 @@ def create_handler(manager: AuditManager):
                     res = execute_console_command(manager, payload.get("command", ""))
                     return self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
 
+                if path == "/api/benchmark/import-workspace":
+                    payload = self._read_json_body()
+                    run_ids = payload.get("run_ids") or []
+                    name_overrides = payload.get("name_overrides") or {}
+                    res = benchmark_manager.import_from_workspace(run_ids, name_overrides=name_overrides)
+                    return self._send_json(HTTPStatus.OK, res)
+
+                if path == "/api/benchmark/import-files":
+                    ctype = self.headers.get("Content-Type", "")
+                    body = self._read_body()
+                    if "multipart/form-data" not in ctype:
+                        return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Expected multipart/form-data upload."})
+                    fields, _, files_list = parse_multipart_form(ctype, body)
+                    if not files_list:
+                        return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "No report files uploaded."})
+                    rel_paths = json.loads(fields.get("relative_paths", "[]") or "[]")
+                    univ_override = (fields.get("university_name") or "").strip() or None
+                    items = []
+                    for idx, fobj in enumerate(files_list):
+                        fname = rel_paths[idx] if idx < len(rel_paths) and rel_paths[idx] else fobj["filename"]
+                        items.append((fname, fobj["content"]))
+                    res = benchmark_manager.import_uploaded(items, university_name_override=univ_override)
+                    return self._send_json(HTTPStatus.OK, res)
+
+                if path == "/api/benchmark/clear":
+                    benchmark_manager.clear_all()
+                    return self._send_json(HTTPStatus.OK, {"cleared": True})
+
+                m_b_rename = re.fullmatch(r"/api/benchmark/university/([^/]+)/rename", path)
+                if m_b_rename:
+                    did = m_b_rename.group(1)
+                    payload = self._read_json_body()
+                    ok = benchmark_manager.rename_university(did, payload.get("university_name", ""))
+                    if not ok:
+                        return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid dataset or name."})
+                    return self._send_json(HTTPStatus.OK, {"updated": True, "dataset_id": did})
+
+                m_b_del = re.fullmatch(r"/api/benchmark/university/([^/]+)/remove", path)
+                if m_b_del:
+                    did = m_b_del.group(1)
+                    ok = benchmark_manager.remove_university(did)
+                    return self._send_json(HTTPStatus.OK, {"removed": ok, "dataset_id": did})
+
                 m_cancel = re.fullmatch(r"/api/runs/([^/]+)/cancel", path)
                 if m_cancel:
                     run_id = m_cancel.group(1)
@@ -539,7 +696,8 @@ def create_handler(manager: AuditManager):
 
 def run_server(host="127.0.0.1", port=8000, db_path=DEFAULT_DB_PATH, open_browser=False):
     manager = AuditManager(db_path=db_path)
-    handler = create_handler(manager)
+    benchmark_manager = BenchmarkManager(reports_root=manager.reports_root, db_path=db_path)
+    handler = create_handler(manager, benchmark_manager=benchmark_manager)
     httpd = ThreadingHTTPServer((host, port), handler)
     url = f"http://{host}:{port}"
     print("=" * 70)

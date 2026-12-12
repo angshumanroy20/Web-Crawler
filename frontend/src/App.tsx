@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { BarChart3, FileText, Globe, Moon, RefreshCw, Sun, Terminal } from "lucide-react";
+import { BarChart3, FileText, Globe, Moon, RefreshCw, Sun, Terminal, Trophy } from "lucide-react";
 import { AnalyticsDashboard } from "./components/AnalyticsDashboard";
+import { BenchmarkDashboard } from "./components/benchmarking/BenchmarkDashboard";
 import { ConsoleWorkspace } from "./components/ConsoleWorkspace";
 import { ReportDialog } from "./components/ReportDialog";
 import { ReportsHistory } from "./components/ReportsHistory";
@@ -22,11 +23,20 @@ export const App: React.FC = () => {
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [inspectRunId, setInspectRunId] = useState<string | null>(null);
   const [consoleRunFilter, setConsoleRunFilter] = useState<string>("");
-  const [darkMode, setDarkMode] = useState<boolean>(() => localStorage.getItem("a11ycrawl_theme") === "dark");
+  const [benchmarkRefreshKey, setBenchmarkRefreshKey] = useState<number>(0);
+  const [darkMode, setDarkMode] = useState<boolean>(() => localStorage.getItem("acessa_theme") === "dark");
+
+  const handleBenchmarkBatch = useCallback(async (runIds: string[]) => {
+    if (runIds.length > 0) {
+      await api.importWorkspaceBundles(runIds);
+      setBenchmarkRefreshKey((k) => k + 1);
+    }
+    setActiveTab("benchmark");
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", darkMode);
-    localStorage.setItem("a11ycrawl_theme", darkMode ? "dark" : "light");
+    localStorage.setItem("acessa_theme", darkMode ? "dark" : "light");
   }, [darkMode]);
 
   const refresh = useCallback(async () => {
@@ -63,7 +73,7 @@ export const App: React.FC = () => {
               <Globe className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-sm font-semibold tracking-tight">A11yCrawl</div>
+              <div className="text-sm font-semibold tracking-tight">Acessa</div>
               <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                 Web Crawler &amp; Dual-Engine WCAG Compliance Workbench
               </div>
@@ -102,6 +112,10 @@ export const App: React.FC = () => {
                 <BarChart3 className="h-3.5 w-3.5" />
                 Visual Analytics
               </TabsTrigger>
+              <TabsTrigger value="benchmark" className="h-8 px-3.5 text-xs">
+                <Trophy className="h-3.5 w-3.5" />
+                University Benchmarking
+              </TabsTrigger>
               <TabsTrigger value="console" className="h-8 px-3.5 text-xs">
                 <Terminal className="h-3.5 w-3.5" />
                 Console &amp; Logs
@@ -128,6 +142,7 @@ export const App: React.FC = () => {
                 setActiveTab("console");
               }}
               onOpenAnalytics={() => setActiveTab("analytics")}
+              onBenchmarkBatch={handleBenchmarkBatch}
             />
           </TabsContent>
 
@@ -150,6 +165,10 @@ export const App: React.FC = () => {
 
           <TabsContent value="reports" className="mt-0">
             <ReportsHistory runs={overview.runs} onOpenReport={(rid) => setInspectRunId(rid)} />
+          </TabsContent>
+
+          <TabsContent value="benchmark" className="mt-0">
+            <BenchmarkDashboard refreshKey={benchmarkRefreshKey} />
           </TabsContent>
         </Tabs>
       </main>
