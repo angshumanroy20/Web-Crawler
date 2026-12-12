@@ -1,6 +1,7 @@
-# Full-Site Web Crawler & Dual-Engine WCAG Accessibility Audit Suite
+# Acessa — Full-Site Web Crawler, Dual-Engine WCAG Workbench & Multi-University Accessibility Benchmarking Platform
 
-A robust, two-stage Python pipeline that crawls an entire website (including all subdomains), maps its complete link structure, and executes automated **WCAG 2.0 / 2.1 / 2.2 (Level A, AA, and AAA)** accessibility scans using **Playwright** with **two industry-standard testing engines running side by side for direct result comparison**:
+**Acessa** is a comprehensive web accessibility auditing, monitoring, and benchmarking suite. It crawls websites (single URLs or concurrent multi-website batches), runs **WCAG 2.0 / 2.1 / 2.2 (Level A, AA, and AAA)** accessibility evaluations using **Playwright Chromium** with **two testing engines running side by side**, and transforms multi-university scan bundles into a fair, deduplicated **Comparative Accessibility Benchmarking and Ranking Platform**:
+
 1. **Deque axe-core** ([https://github.com/dequelabs/axe-core](https://github.com/dequelabs/axe-core))
 2. **IBM Equal Access Accessibility Checker** ([https://github.com/IBMa/equal-access](https://github.com/IBMa/equal-access))
 
@@ -10,16 +11,16 @@ A robust, two-stage Python pipeline that crawls an entire website (including all
 
 ```
                       ┌─────────────────────────┐
-                      │    Target Website URL   │
+                      │  Target Website(s) URL  │
+                      │  (Single URL or CSV)    │
                       └────────────┬────────────┘
                                    │
                                    ▼
         ┌─────────────────────────────────────────────────────┐
-        │               Stage 1: crawl_site.py                │
-        │  - BFS queue with depth tracking                    │
-        │  - Traverses homepage -> internal links -> subdomains│
-        │  - RFC 9309 robots.txt cached per host              │
-        │  - URL normalization (strips UTM/tracking params)    │
+        │         Stage 1: crawl_site.py / audit_runner.py    │
+        │  - Single URL & concurrent Multi-Website CSV runner │
+        │  - BFS queue with depth tracking & subdomains       │
+        │  - RFC 9309 robots.txt cache + URL normalization    │
         │  - Sitemap.xml orphan page discovery                │
         └──────────────────────────┬──────────────────────────┘
                                    │
@@ -37,80 +38,156 @@ A robust, two-stage Python pipeline that crawls an entire website (including all
         │  - Audits WCAG 2.0 / 2.1 / 2.2: Levels A, AA, AAA   │
         └──────────────────────────┬──────────────────────────┘
                                    │
-      ┌────────────────────────────┼────────────────────────────┐
-      ▼                            ▼                            ▼
-`wcag_page_comparison.csv` `wcag_comparison_report.csv` `wcag_comparison_summary.csv`
-(Side-by-side Page Matrix) (Detailed Rule Comparison)  (Site-Wide Agreement Stats)
-      │                            │                            │
-      ▼                            ▼                            ▼
-`wcag_compliance_report.csv` `wcag_ibm_compliance_report.csv` `wcag_results.json`
-(Axe-Core Breakdown)       (IBM Equal Access Breakdown) (Dual-Engine Full JSON)
+       12 Structured CSV + JSON Report Bundle per University (`reports/<run_id>/`)
+                                   │
+                                   ▼
+        ┌─────────────────────────────────────────────────────┐
+        │   Stage 3: Multi-University Benchmarking Engine     │
+        │   (`benchmarking/` package + `/api/benchmark/*`)    │
+        │  - Groups 12 report files per university scan       │
+        │  - Cross-engine semantic & DOM deduplication        │
+        │  - Validated WCAG A/AA/AAA & POUR taxonomy          │
+        │  - Estimated Performance Score (0-100) & Ranking    │
+        │  - 8-Section Dashboard + 17-Section Detail + Exports│
+        └─────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Features
+## Core Platform Capabilities
 
-### Stage 1: Full-Site Crawler (`crawl_site.py`)
-- **Complete Website Traversal**: Starts on the homepage, follows every internal link, and traverses all subdomains (e.g., `en.wikipedia.org`, `fr.wikipedia.org`, `blog.example.com`).
-- **Base Domain Discovery**: Automatically detects root domains (handling two-part TLDs like `.co.uk`, `.org.in`, `.com.au`).
-- **Automatic Audit Chain**: Once crawling finishes, the crawler automatically runs Stage 2 (WCAG compliance scan) on all discovered pages (bypassable via `--no-scan`).
-- **RFC 9309 `robots.txt` Compliance & Bypass**: Caches `robots.txt` per host; provides `--ignore-robots` for crawling private authenticated routes (`/auth`, `/profile`, `/dashboard`).
-- **Authenticated & Login-Protected Crawling**: Supports session cookies (`--cookie`, `--cookies-file`), custom auth headers (`--header`), or interactive one-time browser login (`--login`).
-- **Session Logout Protection**: Automatically detects and skips `/logout`, `/signout`, and account deletion links so your authenticated crawl never terminates prematurely.
-- **Automatic Session Persistence**: Captures sessions to `cookies.json` and `storage_state.json` and automatically reuses them on future crawl and audit runs.
-- **URL Normalization**: Strips `#fragments` and tracking query parameters (`utm_source`, `utm_medium`, `fbclid`, `gclid`, etc.) to eliminate duplicate crawl loops.
-- **Sitemap Support**: Automatically inspects `sitemap.xml` and sitemap indexes to find unlinked orphan pages.
-- **Flexible Controls**: Configurable request delay, optional page limit caps, or `--unlimited` traversal mode.
-
-### Stage 2: Dual-Engine WCAG Accessibility Scanner (`wcag_scan.py`)
-- **Dual-Engine Side-by-Side Scanning**:
-  - **Deque `axe-core`**: Injects official `axe.min.js` directly into the live page DOM.
-  - **IBM Equal Access**: Injects official IBM Equal Access `ace.js` directly into the live page DOM.
-  - Both engines audit the identical live DOM state in the same browser session.
-- **Side-by-Side Comparison Reports**:
-  - `wcag_page_comparison.csv`: Direct side-by-side page compliance comparison showing Axe violations vs. IBM violations, Level A agreement (AGREE/DIVERGE), Level AA agreement, Level AAA agreement, overall consensus, impact counts, and criteria overlap.
-  - `wcag_comparison_report.csv`: Criterion-by-criterion side-by-side analysis for each page indicating whether an issue was flagged by **Both Engines (Consensus)**, **Deque axe-core Only**, or **IBM Equal Access Only**, with rule IDs, descriptions, and sample DOM selectors/HTML snippets.
-  - `wcag_comparison_summary.csv`: Site-wide comparison metrics including overall agreement percentage, criteria overlap, and divergent rule sets.
-- **Full Standard Coverage (A, AA, AAA)**: Audits against WCAG 2.0, 2.1, and 2.2 across **Level A**, **Level AA**, and **Level AAA** standards.
-- **Standalone Individual Engine Reports**:
-  - `wcag_compliance_report.csv` / `wcag_axe_compliance_report.csv`: Organized hierarchically by URL -> WCAG Standard -> Severity Impact -> Criterion.
-  - `wcag_ibm_compliance_report.csv`: IBM Equal Access hierarchical compliance breakdown.
-  - `wcag_page_compliance.csv` / `wcag_ibm_page_compliance.csv`: Executive page matrices.
-- **Diagnostic JSON**: `wcag_results.json` and `wcag_comparison_results.json` contain complete structured results from both engines with full DOM selectors, HTML snippets, and consensus metrics.
-- **Engine Selection**: Choose between `--engine both` (default), `--engine axe`, or `--engine ibm`.
-- **Engine Auto-Update**: Run `python wcag_scan.py --update-axe` or `python wcag_scan.py --update-ibm` to refresh bundles to the latest releases.
-
----
-
-## Quick Start & Installation
-
-### Web UI, Visual Analytics & Console CLI (`server.py` / `cli.py`)
-
-Launch the interactive browser dashboard for single-URL audits, simultaneous multi-website CSV uploads, live process logs, and post-scan visual charts:
+### 1. Web UI & Multi-Tab Workbench (`server.py` + `frontend/`)
+Built with **React 19, TypeScript, Tailwind CSS, Radix UI, and Recharts** (bundled into `static/`):
 
 ```bash
 python server.py --open
 ```
 
 Then open `http://127.0.0.1:8000` in your browser:
-- **Scan & Monitor**: Run a single website URL or upload a CSV file of multiple website URLs to crawl and WCAG-audit simultaneously (with Deque axe-core and IBM Equal Access), generating separate HTML, CSV, JSON, and ZIP reports per URL under `reports/<run_id>/`.
-- **Visual Analytics**: View post-scan completion donuts, compliance tier distribution, per-website pages vs. violations comparison charts, severity & WCAG level breakdowns, top failing rules, and latency charts.
-- **Console & Commands**: Execute console commands directly in the built-in terminal (`single`, `multi`, `list-runs`, `summary`, `help`), filter live simultaneous worker logs, or copy terminal commands.
+- **Audit Runner & Monitor**:
+  - **Single Website URL**: Launch individual website WCAG crawls without altering single-site reporting behavior.
+  - **Multi-Website CSV Upload**: Upload or paste a CSV list of university/website URLs, configure concurrency workers, run all audits simultaneously, monitor live page progress, and generate isolated reports per URL (`reports/<run_id>/`) plus batch ZIP downloads.
+  - **Benchmark & Rank Scope**: Send completed batch runs directly into the Multi-University Benchmarking Platform with one click.
+- **Visual Analytics**: Post-scan visual dashboard with completion rates, compliance tier distribution, pages vs. violations charts, severity/level breakdowns, failing rules, and page latency metrics.
+- **University Benchmarking**: Full multi-university comparative WCAG analytics, fair 0–100 ranking, engine deduplication, POUR principle comparison, side-by-side comparison, 17-section university drill-down profiles, and synchronized CSV/PDF/HTML/ZIP exports.
+- **Console & Logs**: Interactive terminal inside the browser supporting `single`, `multi`, `list-runs`, `summary`, and `help`, plus live filtered multi-worker logs and copyable CLI commands.
+- **Reports & History**: Searchable historical audit explorer with instant report viewers and CSV/ZIP downloads.
 
-You can also run single-URL and simultaneous multi-website CSV audits directly from the terminal via `cli.py`:
-```bash
-python cli.py single https://example.com --max-pages 25
-python cli.py batch websites.csv --concurrency 6 --max-pages 15
-python cli.py multi https://example.com https://quotes.toscrape.com --concurrency 2
-python cli.py list
+---
+
+### 2. Multi-University WCAG Benchmarking & Ranking System (`benchmarking/`)
+
+Designed to evaluate and fairly compare **2, 5, 8, or more universities** using actual dual-engine scan datasets:
+
+- **12-Report Bundle Grouping & Validation ([importer.py](file:///e:/Web%20Crawler/benchmarking/importer.py))**:
+  - Groups all associated files (`wcag_comparison_results.json` and 11 CSV reports) belonging to the same university scan rather than treating separate files as separate institutions.
+  - Supports multi-file uploads, full folder uploads, multi-university ZIP archives (e.g., one subfolder per university), and direct import from workspace scans in `reports/`.
+  - Infers university names dynamically without hardcoding, verifies scan run ID & timestamp consistency, rejects duplicate imports via content fingerprints, prefers `wcag_comparison_results.json`, and falls back cleanly to CSV reconstruction when optional files or JSON are missing.
+- **Two-Engine Separation & Evidence-Based Deduplication ([matcher.py](file:///e:/Web%20Crawler/benchmarking/matcher.py))**:
+  - Tracks **Deque axe-core** and **IBM Equal Access** metrics independently (`total_violation_records`, `total_affected_instances`, unique rules, criteria, and severities).
+  - Keeps IBM's non-violation categories (**Potential Issues**, **Recommendations**, **Manual Checks**) strictly separate from confirmed violations.
+  - Performs transparent cross-engine matching using curated rule-equivalence groups (`SEMANTIC_EQUIVALENCE_GROUPS`), WCAG criteria, page URLs, and failing HTML selector/snippet evidence (`max(axe_instances, ibm_instances)` rather than blind summation).
+  - Preserves the 5 distinct metric granularities: **Violation Records**, **Unique Rule Types**, **Affected HTML Instances**, **Unique WCAG Success Criteria**, and **Pages Containing Violations**.
+- **Validated WCAG Taxonomy ([wcag_taxonomy.py](file:///e:/Web%20Crawler/benchmarking/wcag_taxonomy.py))**:
+  - Maps validated numeric WCAG 2.0/2.1/2.2 Success Criteria to **WCAG Level (A, AA, AAA)** and **POUR Principles (Perceivable, Operable, Understandable, Robust)**; non-numeric or ambiguous tokens (such as generic `HTML` or `ARIA` checks) are isolated under **`Unclassified`** rather than guessed.
+  - Explicitly flags sites failing any **WCAG Level A** criterion as `Baseline Non-Compliant`.
+- **Transparent 0–100 Accessibility Performance Score & Ranking ([scoring.py](file:///e:/Web%20Crawler/benchmarking/scoring.py))**:
+  - Calculates an **Estimated Accessibility Performance Score (0–100)** *(explicitly disclaimed as NOT an official WCAG compliance percentage)*.
+  - Severity weights: `Critical = 10`, `Serious = 7`, `Moderate = 4`, `Minor = 1`.
+  - Composite scoring weights normalized via bounded exponential decay over `successfully_scanned_pages`:
+    1. **Severity-Weighted Issue Rate (40%)**
+    2. **Critical + Serious Issue Rate (25%)**
+    3. **Affected-Page Percentage (15%)**
+    4. **Unique Accessibility Rule Diversity (10%)**
+    5. **Unique WCAG Criteria Rate (10%)**
+  - Detects and flags partial/non-equivalent scans (such as page timeouts or single-engine scans), documents every formula/denominator/limitation, and generates plain-language explanations for each university's rank.
+- **Interactive 8-Section Dashboard & 17-Section Detail Profile ([metrics.py](file:///e:/Web%20Crawler/benchmarking/metrics.py))**:
+  - **Dashboard Sections**: (1) Summary KPIs separating raw engine records from consolidated findings, (2) Searchable & sortable University Ranking Table, (3) Accessibility Engine Comparison (`axe-core`, `IBM Equal Access`, `Consensus`, `axe-Only`, `IBM-Only` + separated IBM non-violation counts), (4) Stacked Severity Comparison, (5) WCAG POUR Principle Analysis, (6) Filterable WCAG Success Criteria Analysis with W3C links, (7) Side-by-Side University Comparison, and (8) All 10 Cross-University Comparative Leaderboards + Dynamic Insights.
+  - **17-Section University Detail Dialog**: Complete breakdown of scan configuration, engine counts, severity, levels, POUR principles, top criteria & rules with original rule docs, sample failing HTML elements/selectors, page-wise breakdown, and prioritized recommendations.
+- **Synchronized Exports ([exporter.py](file:///e:/Web%20Crawler/benchmarking/exporter.py))**:
+  - Ranking CSV, Comparative Analysis PDF (Chromium-rendered multi-page report), Severity Comparison CSV, WCAG Principles CSV, Consolidated Findings CSV, Cross-Engine Comparison CSV, and per-university HTML / Metrics JSON / ZIP bundles matching live dashboard calculations 1:1.
+
+---
+
+### 3. Full-Site Crawler (`crawl_site.py`) & Dual-Engine Scanner (`wcag_scan.py`)
+
+- **Stage 1 (`crawl_site.py`)**:
+  - Traverses homepage, internal links, and subdomains with BFS depth tracking and two-part TLD detection (`.co.uk`, `.ac.in`, `.ernet.in`, `.edu.au`).
+  - Caches `robots.txt` per host (`--ignore-robots` optional), strips UTM/tracking query parameters, discovers unlinked pages via `sitemap.xml`, and protects authenticated sessions from hitting `/logout` or `/signout` routes.
+  - Supports session cookies (`--cookie`, `--cookies-file`), custom headers (`--header`), or interactive Playwright login (`--login` saved to `cookies.json` / `storage_state.json`).
+- **Stage 2 (`wcag_scan.py`)**:
+  - Evaluates the live rendered DOM in Chromium using both **Deque `axe-core`** (`axe.min.js`) and **IBM Equal Access** (`ace.js`) in one session.
+  - Supports `--engine both` (default), `--engine axe`, or `--engine ibm`, and engine updates via `--update-axe` / `--update-ibm`.
+
+---
+
+## Generated Per-University Report Files (12-Report Bundle)
+
+Each dual-engine university audit generates the following report artifacts inside `reports/<run_id>/`:
+
+| Report File | Source / Purpose | Description |
+| :--- | :--- | :--- |
+| **`wcag_comparison_results.json`** | **Primary Unified JSON** | Complete structured dual-engine payload with scan metadata, page-level errors/timeouts, engine metrics, failing DOM elements, and comparison data. |
+| **`wcag_axe_compliance_report.csv`** | Deque axe-core | Hierarchical rule violations organized by page, WCAG standard, severity impact, criterion, instances, and selectors. |
+| **`wcag_ibm_compliance_report.csv`** | IBM Equal Access | Confirmed rule violations from IBM Equal Access. |
+| **`wcag_compliance_report.csv`** | Combined Engine CSV | Unified rule compliance view exported for backward compatibility. |
+| **`wcag_axe_page_compliance.csv`** | Deque axe-core | Page-by-page Pass/Fail/Error compliance matrix for Level A, AA, AAA. |
+| **`wcag_ibm_page_compliance.csv`** | IBM Equal Access | Page-by-page matrix including IBM **Violation**, **Potential**, **Recommendation**, and **Manual Check** counts. |
+| **`wcag_page_compliance.csv`** | Unified Page Matrix | Executive per-page status and severity count summary. |
+| **`wcag_comparison_report.csv`** | Side-by-Side Rule Matrix | Criterion/rule comparison flagging **Both Engines (Consensus)**, **Axe Only**, or **IBM Only**. |
+| **`wcag_page_comparison.csv`** | Side-by-Side Page Matrix | Direct page-level Axe vs IBM comparison with A/AA/AAA agreement checks (`AGREE`/`DIVERGE`) and consensus %. |
+| **`wcag_failing_elements.csv`** | Element Evidence | Granular failing CSS selectors, outer HTML snippets, failure summaries, and help documentation links. |
+| **`wcag_summary.csv`** | Page/Rule Summary | Flattened violation summary table. |
+| **`wcag_comparison_summary.csv`** | Site Comparison Summary | Aggregate agreement metrics and divergent criteria lists across engines. |
+
+*(Legacy/single-engine scans may also produce `wcag_results.json`, `site_map.json`, and `pages.csv`.)*
+
+---
+
+## Project Structure
+
+```text
+.
+├── benchmarking/                  # Multi-University Benchmarking engine (Phases 1-10)
+│   ├── __init__.py
+│   ├── exporter.py                # Synchronized CSV, HTML, ZIP & Playwright PDF exporters
+│   ├── importer.py                # 12-file bundle discovery, ZIP/folder upload & CSV fallback
+│   ├── matcher.py                 # Independent engine stats & cross-engine deduplication
+│   ├── metrics.py                 # University metrics, 10 extremes, recurring issues & insights
+│   ├── models.py                  # Standardized NormalizedViolationRecord & ConsolidatedIssue dataclasses
+│   ├── scoring.py                 # 0-100 Estimated Accessibility Performance Score & methodology
+│   ├── session.py                 # Thread-safe BenchmarkManager state controller
+│   └── wcag_taxonomy.py           # Validated WCAG 2.0/2.1/2.2 A/AA/AAA & POUR principle registry
+├── frontend/                      # React 19 + TypeScript + Tailwind + Recharts + Radix UI source
+│   ├── src/
+│   │   ├── App.tsx
+│   │   ├── components/
+│   │   │   ├── ScanWorkbench.tsx  # Single URL & Multi-Website CSV scanner launcher
+│   │   │   ├── AnalyticsDashboard.tsx
+│   │   │   ├── ConsoleWorkspace.tsx
+│   │   │   ├── ReportsHistory.tsx
+│   │   │   └── benchmarking/      # Benchmarking UI (Importer, 8-Section Dashboard, 17-Section Modal)
+│   │   ├── lib/api.ts
+│   │   └── types/{audit,benchmark}.ts
+├── static/                        # Compiled production frontend bundle served by server.py
+├── audit_runner.py                # Concurrent single-URL & multi-website batch orchestrator
+├── cli.py                         # Terminal CLI for single/batch/multi scans
+├── crawl_site.py                  # Stage 1 full-site BFS crawler
+├── database.py                    # SQLite (WAL) persistence & CSV export generator
+├── report_generator.py            # Per-run standalone HTML report builder
+├── server.py                      # Built-in HTTP server + REST API & /api/benchmark/* endpoints
+├── wcag_scan.py                   # Stage 2 dual-engine Playwright scanner (axe-core + IBM Ace)
+└── requirements.txt
 ```
 
 ---
 
+## Installation & Quick Start
+
 ### 1. Prerequisites
-- Python 3.10+ (compatible with Python 3.11, 3.12, 3.13, 3.14)
-- Git
+- **Python 3.10+** (tested on Python 3.10–3.14)
+- **Node.js 18+** *(only needed if modifying and rebuilding the frontend UI in `frontend/`)*
+- **Git**
 
 ### 2. Clone the Repository
 ```bash
@@ -118,143 +195,93 @@ git clone https://github.com/angshumanroy20/Web-Crawler.git
 cd Web-Crawler
 ```
 
-### 3. Create and Activate Virtual Environment
-
+### 3. Create Virtual Environment & Install Python Dependencies
 **Windows (PowerShell):**
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+playwright install chromium
 ```
-*(If PowerShell restricts scripts, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` first).*
+*(If PowerShell restricts script execution, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` first.)*
 
 **macOS / Linux:**
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-```
-
-### 4. Install Dependencies & Playwright Browsers
-```bash
 pip install -r requirements.txt
 playwright install chromium
 ```
 
+### 4. Start Acessa Web Workbench & Benchmarking UI
+```bash
+python server.py --open
+```
+Optional flags:
+- `--host 127.0.0.1` `--port 8000` `--db audit_database.db` `--open`
+
+### 5. Rebuild Frontend Bundle *(Optional, for Frontend Development)*
+```bash
+cd frontend
+npm install
+npm run build
+```
+*(Outputs compiled assets directly to `static/`.)*
+
 ---
 
-## Step-by-Step Usage Guide
+## CLI Usage Guide (`cli.py`, `crawl_site.py`, `wcag_scan.py`, `database.py`)
 
-### Stage 1: Crawl the Website & Auto-Scan
-
-#### Example 1: Crawl with Dual-Engine Scan (Recommended)
-Traverse the site up to 50 pages and automatically run both Deque axe-core and IBM Equal Access side by side:
+### Unified Scan CLI (`cli.py`)
 ```bash
+python cli.py single https://example.com --max-pages 25
+python cli.py batch websites.csv --concurrency 6 --max-pages 15
+python cli.py multi https://example.com https://quotes.toscrape.com --concurrency 2
+python cli.py list
+```
+
+### Direct Stage 1 Crawler (`crawl_site.py`)
+```bash
+# Crawl up to 50 pages and run Deque axe-core + IBM Equal Access side by side (default)
 python crawl_site.py https://example.com 50
-```
 
-#### Example 2: Crawl the Entire Website Recursively (No Limit)
-Traverse until every link on the site and all its subdomains is visited:
-```bash
+# Unlimited crawl across all subdomains
 python crawl_site.py https://example.com --unlimited
-```
 
-#### Example 3: Select a Specific Accessibility Engine
-Run only Axe-Core or only IBM Equal Access if desired:
-```bash
+# Select a single engine
 python crawl_site.py https://example.com 50 --engine axe
 python crawl_site.py https://example.com 50 --engine ibm
+
+# Authenticated crawls (session cookies or interactive login)
+python crawl_site.py https://example.com 50 --cookie "session_token=abc123xyz..." --ignore-robots
+python crawl_site.py https://example.com 50 --login
 ```
 
-#### Example 4: Authenticated Crawling (Login-Protected Websites)
-To crawl private sections of a site (e.g., user profiles, member areas, or `/auth` routes):
-
-1. **Option A: Cookie String from Regular Browser (Recommended):**
-   ```bash
-   python crawl_site.py https://example.com 50 --cookie "session_token=abc123xyz..." --ignore-robots
-   ```
-2. **Option B: One-Time Interactive Browser Login (`--login`):**
-   ```bash
-   python crawl_site.py https://example.com 50 --login
-   ```
-   Credentials are saved to `cookies.json` and `storage_state.json` and reused automatically on all future runs.
-
----
-
-### Stage 2: Run Standalone WCAG Accessibility Audit
-
-Run the side-by-side audit on an existing `site_map.json`:
-
+### Direct Stage 2 Scanner (`wcag_scan.py`)
 ```bash
-# Run both engines side by side (default)
-python wcag_scan.py
+python wcag_scan.py                 # Run both engines on existing site_map.json
+python wcag_scan.py --engine axe    # Deque axe-core only
+python wcag_scan.py --engine ibm    # IBM Equal Access only
+python wcag_scan.py --update-axe    # Update local axe-core bundle
+python wcag_scan.py --update-ibm    # Update local IBM Equal Access bundle
+```
 
-# Run only Deque axe-core
-python wcag_scan.py --engine axe
-
-# Run only IBM Equal Access
-python wcag_scan.py --engine ibm
+### Database CLI (`database.py`)
+```bash
+python database.py --export-csv                  # Export latest run CSVs
+python database.py --export-csv --run-id <run_id> # Export a specific historical run
+python database.py --summary                     # Print executive summary
+python database.py --list-runs                   # List all historical runs
 ```
 
 ---
 
-## Side-by-Side Comparison Reports & Outputs
+## Automated Testing vs. Manual Verification Disclaimer
 
-| Report File | Engine / Purpose | Description |
-| :--- | :--- | :--- |
-| **`wcag_page_comparison.csv`** | **Side-by-Side** | Executive page matrix comparing Axe vs IBM violations, Level A/AA/AAA agreements, overall consensus, impact counts, and common criteria. |
-| **`wcag_comparison_report.csv`** | **Side-by-Side** | Detailed criteria breakdown showing whether each issue was detected by Both Engines (Consensus), Axe Only, or IBM Only. |
-| **`wcag_comparison_summary.csv`** | **Side-by-Side** | Executive summary comparing total issues, agreement percentages, and divergent rule sets across the site. |
-| **`wcag_page_compliance.csv`** | Deque axe-core | Page-level matrix indicating Pass/Fail status for Level A, AA, AAA. |
-| **`wcag_compliance_report.csv`** | Deque axe-core | Hierarchical violation breakdown organized by URL -> WCAG Level -> Impact. |
-| **`wcag_ibm_page_compliance.csv`** | IBM Equal Access | Page-level matrix for IBM Equal Access rules. |
-| **`wcag_ibm_compliance_report.csv`** | IBM Equal Access | Hierarchical breakdown for IBM Equal Access rules. |
-| **`wcag_results.json`** | **Unified Dual-Engine** | Complete structured JSON with engine metadata, DOM selectors, HTML snippets, and comparison metrics. |
-| **`wcag_comparison_results.json`** | **Unified Dual-Engine** | Dedicated comparison JSON payload. |
-
----
-
-## Persistent Database Storage & CSV Downloads (`database.py`)
-
-All audit runs, page metrics, link graphs, dual-engine violations, and comparison matrices are recorded in an SQLite database (`audit_database.db`).
-
-### Database CLI Commands
-
-#### 1. Export Audit Data to Downloadable CSV Files Anytime
-Export the latest audit run to fresh CSV files (including side-by-side comparison tables) without re-crawling:
-```bash
-python database.py --export-csv
-```
-*(Or through the crawler: `python crawl_site.py --export-csv`)*
-
-To export a specific historical run:
-```bash
-python database.py --export-csv --run-id <run_id>
-```
-
-#### 2. Display Executive Run Summary
-Get instant terminal compliance metrics for your latest audit:
-```bash
-python database.py --summary
-```
-
-#### 3. View All Historical Audit Runs
-Inspect past audits stored in the database:
-```bash
-python database.py --list-runs
-```
-
----
-
-## Automated vs. Manual Testing Considerations
-
-Automated tools catch approximately 30% to 50% of WCAG issues. Running **Deque axe-core and IBM Equal Access side by side maximizes coverage**:
-- Issues flagged by **both engines** provide high-confidence, actionable violations.
-- Issues flagged by **one engine exclusively** surface unique edge cases (e.g. landmark coverage, advanced ARIA checks, or nuanced color contrast calculations).
-
-**Items Requiring Manual Verification:**
-- Whether image alternative text is semantically meaningful.
-- Keyboard navigation order and focus traps.
-- Screen reader audio accuracy.
-- Items tagged in `wcag_results.json` under `"needs_manual_review"` or IBM Equal Access `"potential_issues"`.
+- Automated scanners detect roughly **30% to 50%** of real-world WCAG issues.
+- **Acessa's Estimated Accessibility Performance Score (0–100) is a comparative benchmarking index and NOT an official WCAG conformance certification.**
+- A site with fewer automated violations or a high estimated score may still fail manual accessibility barriers (semantic alt-text quality, keyboard focus traps, dynamic screen-reader announcements, or logical reading order).
+- Items flagged under `potential_issues`, `recommendations`, and `manual_checks` in IBM Equal Access or `"needs_manual_review"` in JSON require human accessibility evaluation.
 
 ---
 
