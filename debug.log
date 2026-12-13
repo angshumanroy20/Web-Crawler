@@ -78,3 +78,17 @@
 [1213/102826.178:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
 [1213/102829.442:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
 [1213/102834.459:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114915.083:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114915.488:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114915.926:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114916.038:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114916.084:ERROR:net\socket\ssl_client_socket_impl.cc:949] handshake failed; returned -1, SSL error code 1, net_error -202
+[1213/114917.176:ERROR:net\socket\ssl_client_socket_impl.cc:949] handshake failed; returned -1, SSL error code 1, net_error -202
+[1213/114917.747:ERROR:net\socket\ssl_client_socket_impl.cc:949] handshake failed; returned -1, SSL error code 1, net_error -202
+[1213/114920.500:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114920.938:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114930.835:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114930.944:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114936.810:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114941.824:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1213/114951.841:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.

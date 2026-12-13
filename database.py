@@ -480,7 +480,11 @@ def record_wcag_page_results(
             help_url = v.get("help_url") or v.get("helpUrl", "")
             nodes = v.get("nodes", [])
 
-            sample_selector = v.get("failing_selector_sample") or (" ".join(nodes[0].get("target", [])) if nodes else "")
+            sample_selector = v.get("failing_selector_sample") or (
+                " >> ".join(" ".join(str(x) for x in t) if isinstance(t, list) else str(t) for t in nodes[0].get("target", []))
+                if nodes and isinstance(nodes[0].get("target"), list) and any(isinstance(x, list) for x in nodes[0].get("target", []))
+                else (" ".join(str(x) for x in nodes[0].get("target", [])) if nodes else "")
+            )
             sample_html = v.get("failing_html_sample") or ((nodes[0].get("html") or "").replace("\n", " ").strip()[:150] if nodes else "")
             inst_count = v.get("instances") or v.get("instances_count") or (len(nodes) if nodes else 1)
 
@@ -499,7 +503,14 @@ def record_wcag_page_results(
 
             node_records = []
             for n in nodes:
-                target_str = " ".join(n.get("target", [])) if isinstance(n.get("target"), list) else str(n.get("target", ""))
+                raw_t = n.get("target", [])
+                if isinstance(raw_t, list):
+                    if any(isinstance(x, list) for x in raw_t):
+                        target_str = " >> ".join(" ".join(str(sub) for sub in x) if isinstance(x, list) else str(x) for x in raw_t)
+                    else:
+                        target_str = " ".join(str(x) for x in raw_t)
+                else:
+                    target_str = str(raw_t or "")
                 html_str = (n.get("html") or "").replace("\n", " ").strip()
                 summary_msgs = [m.get("message", "") for m in (n.get("all", []) + n.get("any", []) + n.get("none", []))]
                 fail_summary = (n.get("failureSummary") or "; ".join([s for s in summary_msgs if s]))[:300]
@@ -615,6 +626,11 @@ def finish_run(run_id, db_path=DEFAULT_DB_PATH, status="completed", grade_overri
             statuses = [str(r[0] or "") for r in cursor.fetchall()]
             if statuses and all(s == "skipped_login" for s in statuses):
                 grade = "Skipped (Login Required - No Credentials)"
+            elif statuses and all(
+                "blocked or error" in s.lower() or s in ("403", "502", "503", "520", "521", "522", "523", "524")
+                for s in statuses
+            ):
+                grade = "Blocked / Origin Server Error (403/5xx)"
             elif statuses and all(s.startswith("error:") or s == "blocked_by_robots" for s in statuses):
                 grade = "Unreachable / Network / Security Error"
             else:

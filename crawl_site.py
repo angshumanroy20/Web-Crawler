@@ -66,13 +66,14 @@ SKIP_EXT = (
 
 TWO_PART_TLDS = {
     "co.uk", "org.uk", "me.uk", "ac.uk", "gov.uk",
-    "com.au", "net.au", "org.au", "edu.au",
-    "co.nz", "org.nz",
-    "co.jp", "ne.jp",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "co.nz", "org.nz", "ac.nz", "govt.nz",
+    "co.jp", "ne.jp", "ac.jp", "ed.jp", "go.jp",
     "co.in", "net.in", "org.in", "gen.in", "firm.in", "ind.in",
-    "com.br", "org.br",
-    "com.mx", "org.mx",
-    "com.sg", "org.sg",
+    "ac.in", "edu.in", "ernet.in", "res.in", "gov.in", "mil.in", "nic.in",
+    "edu.bd", "ac.bd", "edu.pk", "edu.sg", "com.sg", "org.sg",
+    "edu.my", "edu.cn", "edu.hk", "edu.tw", "co.za", "ac.za",
+    "com.br", "org.br", "com.mx", "org.mx",
 }
 
 # URLs or query patterns that could terminate session or trigger destructive actions
@@ -105,6 +106,28 @@ _BLOCK_OR_ERROR_TITLES = (
     "privacy error", "your connection is not private", "this site can't be reached",
     "security risk", "certificate error",
 )
+
+
+def _extract_meta_refresh_url(html_text, current_url):
+    """Extracts redirect URL from <meta http-equiv='refresh' content='0;url=...'> if present."""
+    if not html_text:
+        return None
+    m = re.search(
+        r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]*content=["\']?\s*\d*\s*;\s*url\s*=\s*([^"\'>\s]+)["\']?',
+        html_text,
+        re.IGNORECASE,
+    )
+    if not m:
+        m = re.search(
+            r'<meta[^>]+content=["\']?\s*\d*\s*;\s*url\s*=\s*([^"\'>\s]+)["\']?[^>]*http-equiv=["\']?refresh["\']?',
+            html_text,
+            re.IGNORECASE,
+        )
+    if m:
+        target = m.group(1).strip().strip("'\"")
+        if target:
+            return urljoin(current_url, target)
+    return None
 
 
 def is_login_url(url):
@@ -628,7 +651,7 @@ def crawl(
         page_obj = pw_ctx_holder["context"].new_page()
         page_obj.set_default_timeout(20000)
         try:
-            page_obj.add_init_script(STEALTH_INIT_SCRIPT)
+            page_obj.add_init_script("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });")
         except Exception:
             pass
         page_obj.on("dialog", lambda d: d.dismiss() if hasattr(d, "dismiss") else None)
@@ -652,11 +675,23 @@ def crawl(
                 else:
                     raise nav_exc
             try:
-                pg.wait_for_load_state("load", timeout=3500)
+                pg.wait_for_load_state("load", timeout=4000)
             except Exception:
                 pass
+            # If page is a client-side meta-refresh or Angular/React/Vue SPA hydrating links, wait briefly for rendered links
             try:
-                pg.wait_for_timeout(450)
+                if pg.locator("a[href]").count() <= 2:
+                    try:
+                        pg.wait_for_load_state("networkidle", timeout=7000)
+                    except Exception:
+                        pass
+                    if pg.locator("a[href]").count() <= 2:
+                        try:
+                            pg.wait_for_function("() => document.querySelectorAll('a[href]').length > 2", timeout=4000)
+                        except Exception:
+                            pass
+                else:
+                    pg.wait_for_timeout(350)
             except Exception:
                 pass
             cur_url = pg.url or target_url
@@ -676,11 +711,11 @@ def crawl(
             _close_pw()
             return None, target_url, "", "", str(pwe)
 
-    def _extract_links_and_meta(html_text, final_url, cur_depth, source_url, allowed_domain):
+    def _extract_links_and_meta(html_text, raw_final_url, cur_depth, source_url, allowed_domain):
         soup = BeautifulSoup(html_text or "", "html.parser")
         title_str = (soup.title.string or "").strip() if soup.title and soup.title.string else ""
         base_tag = soup.find("base", href=True)
-        resolve_base = urljoin(final_url, base_tag["href"].strip()) if base_tag else final_url
+        resolve_base = urljoin(raw_final_url, base_tag["href"].strip()) if base_tag else raw_final_url
 
         found_internal, found_external = set(), set()
         raw_hrefs = []
@@ -693,23 +728,25 @@ def crawl(
             href = (raw_href or "").strip()
             if not href or href.startswith(("mailto:", "tel:", "javascript:", "#", "data:")):
                 continue
-            link = normalize(urljoin(resolve_base, href))
-            parsed_link = urlparse(link)
+            joined_url, _ = urldefrag(urljoin(resolve_base, href))
+            norm_link = normalize(joined_url)
+            parsed_link = urlparse(norm_link)
             if parsed_link.scheme not in ("http", "https"):
                 continue
-            if same_site(link, allowed_domain, include_subdomains):
-                if link.lower().endswith(SKIP_EXT):
+            if same_site(norm_link, allowed_domain, include_subdomains):
+                if norm_link.lower().endswith(SKIP_EXT):
                     continue
-                if not is_safe_link(link):
+                if not is_safe_link(norm_link):
                     continue
-                if not has_credentials and is_login_url(link):
+                if not has_credentials and is_login_url(norm_link):
                     continue
-                found_internal.add(link)
-                if link not in seen:
-                    seen.add(link)
-                    queue.append((link, cur_depth + 1, source_url))
+                found_internal.add(norm_link)
+                if norm_link not in seen:
+                    seen.add(norm_link)
+                    # Preserve original joined URL (including directory trailing '/') so relative .php/.html links resolve cleanly
+                    queue.append((joined_url, cur_depth + 1, source_url))
             else:
-                found_external.add(link)
+                found_external.add(norm_link)
         return title_str, sorted(found_internal), sorted(found_external)
 
     queue = deque([(start_url, 0, None)])  # (url, depth, found_on)
@@ -805,7 +842,28 @@ def crawl(
                         err_msg = str(e)
                         break
 
-                # Fallback to headless Playwright if WAF/Cloudflare/403 blocked or root SPA has <=1 links
+                # Follow <meta http-equiv="refresh"> client redirects (e.g. / -> /site/) transparently
+                for _hop in range(2):
+                    if resp is not None and resp.status_code == 200:
+                        pre_body = resp.text or ""
+                        meta_redir = _extract_meta_refresh_url(pre_body, resp.url)
+                        if meta_redir and meta_redir != resp.url:
+                            non_sc = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>", "", pre_body, flags=re.IGNORECASE)
+                            vis_len = len(re.sub(r"<[^>]+>", " ", non_sc).strip())
+                            if vis_len < 300:
+                                try:
+                                    m_host = urlparse(meta_redir).netloc.lower().split(":")[0]
+                                    resp = session.get(meta_redir, timeout=18, allow_redirects=True, verify=(m_host not in insecure_ssl_hosts))
+                                    continue
+                                except requests.exceptions.SSLError:
+                                    insecure_ssl_hosts.add(m_host)
+                                    resp = session.get(meta_redir, timeout=18, allow_redirects=True, verify=False)
+                                    continue
+                                except Exception:
+                                    break
+                    break
+
+                # Fallback to headless Playwright if WAF/Cloudflare/403 blocked or root SPA/redirect has <=1 links
                 need_pw = False
                 if resp is None:
                     need_pw = True
@@ -820,10 +878,10 @@ def crawl(
                     non_script_html = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>", "", low_pre, flags=re.IGNORECASE)
                     visible_txt_len = len(re.sub(r"<[^>]+>", " ", non_script_html).strip())
                     has_spa_shell = (
-                        any(m in low_pre for m in ("just a moment", "enable javascript"))
-                        or bool(re.search(r'<div[^>]+id=["\']?(?:root|app|__next)["\']?[^>]*>\s*</div>|<app-root[^>]*>\s*</app-root>', non_script_html))
+                        any(m in low_pre for m in ("just a moment", "enable javascript", "window.location"))
+                        or bool(re.search(r'<div[^>]+id=["\']?(?:root|app|__next)["\']?[^>]*>|<app-root[^>]*>', non_script_html))
                     )
-                    looks_unrendered_js = (pre_links <= 1 and "<script" in low_pre and visible_txt_len < 120)
+                    looks_unrendered_js = (pre_links <= 1 and visible_txt_len < 150)
                     if has_spa_shell or looks_unrendered_js or any(bt in pre_title for bt in _BLOCK_OR_ERROR_TITLES):
                         need_pw = True
 
@@ -844,12 +902,14 @@ def crawl(
 
             if pw_html is not None and pw_status is not None:
                 status_val = pw_status
-                final = normalize(pw_final_url or url)
+                raw_final_url = urldefrag(pw_final_url or url)[0]
+                final = normalize(raw_final_url)
                 html_body = pw_html
                 ctype = "text/html; charset=utf-8"
             elif resp is not None:
                 status_val = resp.status_code
-                final = normalize(resp.url)
+                raw_final_url = urldefrag(resp.url or url)[0]
+                final = normalize(raw_final_url)
                 html_body = resp.text or ""
                 ctype = resp.headers.get("Content-Type", "")
                 if not ctype and "<html" in html_body[:400].lower():
@@ -921,7 +981,7 @@ def crawl(
 
             if 200 <= int(status_val) < 400 and is_html and same_site(final, base_domain, include_subdomains):
                 extracted_title, internal_links, external_links = _extract_links_and_meta(
-                    html_body, final, depth, url, base_domain
+                    html_body, raw_final_url, depth, url, base_domain
                 )
                 if extracted_title:
                     record["title"] = extracted_title

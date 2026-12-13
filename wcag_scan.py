@@ -175,6 +175,19 @@ def get_ibm_script(script_path=DEFAULT_IBM_PATH):
 # ------------------------------------------------------------------------------
 # Normalization & Classification
 # ------------------------------------------------------------------------------
+def _flatten_selector(target):
+    """Flattens axe-core selector targets (handles nested shadow/iframe arrays safely)."""
+    if isinstance(target, list):
+        parts = []
+        for item in target:
+            if isinstance(item, list):
+                parts.append(" ".join(str(x) for x in item))
+            else:
+                parts.append(str(item))
+        return " >> ".join(parts) if any(isinstance(x, list) for x in target) else " ".join(parts)
+    return str(target or "")
+
+
 def classify_wcag_level(tags):
     """
     Classifies an axe-core rule into 'WCAG A', 'WCAG AA', 'WCAG AAA', or 'Best Practice'.
@@ -635,7 +648,10 @@ def run_scan(
                     except Exception:
                         pass
                     try:
-                        page.wait_for_timeout(350)
+                        if page.locator("a[href], h1, main, p").count() <= 2:
+                            page.wait_for_load_state("networkidle", timeout=6000)
+                        else:
+                            page.wait_for_timeout(350)
                     except Exception:
                         pass
 
@@ -698,20 +714,21 @@ def run_scan(
                 axe_violations = []
 
                 if axe_raw and not scan_error:
-                    axe_violations = axe_raw.get("violations", [])
+                    axe_violations = axe_raw.get("violations") or []
                     for v in axe_violations:
-                        level = classify_wcag_level(v.get("tags", []))
-                        criteria = format_wcag_criteria(v.get("tags", []))
-                        impact = v.get("impact", "moderate")
-                        nodes = v.get("nodes", [])
+                        level = classify_wcag_level(v.get("tags") or [])
+                        criteria = format_wcag_criteria(v.get("tags") or [])
+                        impact = v.get("impact") or "moderate"
+                        nodes = v.get("nodes") or []
 
                         axe_level_counts[level] = axe_level_counts.get(level, 0) + 1
                         if impact in axe_impact_counts:
                             axe_impact_counts[impact] += 1
 
-                        sample_selector = " ".join(nodes[0].get("target", [])) if nodes else ""
-                        sample_html = (nodes[0].get("html") or "").replace("\n", " ").strip()[:150] if nodes else ""
-                        failure_summary = (nodes[0].get("failureSummary") or "").replace("\n", " ").strip()[:200] if nodes else ""
+                        n0 = nodes[0] if nodes and isinstance(nodes[0], dict) else {}
+                        sample_selector = _flatten_selector(n0.get("target", [])) if n0 else ""
+                        sample_html = (n0.get("html") or "").replace("\n", " ").strip()[:150] if n0 else ""
+                        failure_summary = (n0.get("failureSummary") or "").replace("\n", " ").strip()[:200] if n0 else ""
 
                         row = {
                             "page_url": url,
@@ -806,12 +823,16 @@ def run_scan(
                 ibm_grouped_violations = {}
 
                 if ibm_raw and not scan_error:
-                    raw_items = ibm_raw.get("results", [])
-                    rule_map = ibm_raw.get("ruleMap", {})
+                    raw_items = ibm_raw.get("results") or []
+                    rule_map = ibm_raw.get("ruleMap") or {}
 
                     # Filter and group violations and recommendations by ruleId
                     for item in raw_items:
-                        val = item.get("value", ["", ""])
+                        if not isinstance(item, dict):
+                            continue
+                        val = item.get("value") or ["", ""]
+                        if not isinstance(val, (list, tuple)) or len(val) < 2:
+                            continue
                         val_type = val[0]   # VIOLATION / RECOMMENDATION / INFORMATION
                         val_status = val[1] # FAIL / POTENTIAL / PASS / MANUAL
 
@@ -832,20 +853,20 @@ def run_scan(
                             else:
                                 continue
 
-                        rid = item.get("ruleId", "")
+                        rid = item.get("ruleId") or ""
                         if rid not in ibm_grouped_violations:
-                            meta = rule_map.get(rid, {})
+                            meta = rule_map.get(rid) or {}
                             ibm_grouped_violations[rid] = {
                                 "rule_id": rid,
-                                "wcag_level": meta.get("wcagLevel", "WCAG A"),
-                                "wcag_criteria": meta.get("criteria", "N/A"),
-                                "checkpoint_name": meta.get("checkpointName", ""),
-                                "description": item.get("message", "") or meta.get("summary", ""),
+                                "wcag_level": meta.get("wcagLevel") or "WCAG A",
+                                "wcag_criteria": meta.get("criteria") or "N/A",
+                                "checkpoint_name": meta.get("checkpointName") or "",
+                                "description": item.get("message") or meta.get("summary") or "",
                                 "help_url": f"https://ibma.github.io/equal-access/rules/v4/help/{rid}.html",
                                 "nodes": []
                             }
 
-                        node_dom = item.get("path", {}).get("dom", "")
+                        node_dom = (item.get("path") or {}).get("dom", "")
                         node_html = (item.get("snippet") or "").replace("\n", " ").strip()
                         ibm_grouped_violations[rid]["nodes"].append({
                             "target": [node_dom],
