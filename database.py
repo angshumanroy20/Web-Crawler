@@ -870,7 +870,6 @@ def get_analytics_summary(db_path=DEFAULT_DB_PATH, batch_id=None):
             FROM crawl_runs r
             {where_runs}
             ORDER BY r.started_at DESC
-            LIMIT 30
         """, params)
         per_run_metrics = [
             {

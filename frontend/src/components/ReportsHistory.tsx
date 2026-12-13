@@ -6,12 +6,42 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 
+import { Upload } from "lucide-react";
+import { api } from "../lib/api";
+
 interface ReportsHistoryProps {
   runs: RunRecord[];
   onOpenReport: (runId: string) => void;
+  onRefresh?: () => Promise<void> | void;
 }
 
-export const ReportsHistory: React.FC<ReportsHistoryProps> = ({ runs, onOpenReport }) => {
+export const ReportsHistory: React.FC<ReportsHistoryProps> = ({ runs, onOpenReport, onRefresh }) => {
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [importingZip, setImportingZip] = React.useState(false);
+  const [importNotice, setImportNotice] = React.useState<{ type: "ok" | "err"; message: string } | null>(null);
+
+  const handleZipChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setImportingZip(true);
+    setImportNotice(null);
+    try {
+      const res = await api.importScanArchiveZip(file);
+      await onRefresh?.();
+      setImportNotice({
+        type: "ok",
+        message: `Batch ${res.batch_id}: imported ${res.imported_count} website dataset(s), skipped ${res.skipped_count} existing${res.error_count ? `, ${res.error_count} error(s)` : ""}.`,
+      });
+    } catch (err) {
+      setImportNotice({
+        type: "err",
+        message: err instanceof Error ? err.message : "Failed to import ZIP archive.",
+      });
+    } finally {
+      setImportingZip(false);
+    }
+  };
   const [query, setQuery] = useState("");
 
   const filtered = useMemo(() => {
@@ -25,20 +55,51 @@ export const ReportsHistory: React.FC<ReportsHistoryProps> = ({ runs, onOpenRepo
       <CardHeader>
         <div>
           <CardTitle>Audit History &amp; Separate Website Reports</CardTitle>
-          <CardDescription>Every audited website URL with standalone HTML, CSV, JSON, and ZIP reports.</CardDescription>
+          <CardDescription>Every audited website URL ({runs.length} total) with standalone HTML, CSV, JSON, and ZIP reports.</CardDescription>
         </div>
-        <div className="relative w-full sm:w-64">
-          <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-zinc-400" />
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter URL, domain, run ID..."
-            className="h-8 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-3 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+            ref={fileInputRef}
+            type="file"
+            accept=".zip,application/zip"
+            className="hidden"
+            onChange={handleZipChange}
+            aria-label="Upload Scan Reports ZIP"
           />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={importingZip}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            {importingZip ? "Importing ZIP..." : "Import Scan ZIP"}
+          </Button>
+          <div className="relative flex-1 sm:w-64">
+            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-zinc-400" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter URL, domain, run ID..."
+              className="h-8 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-3 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+            />
+          </div>
         </div>
       </CardHeader>
       <CardContent className="p-0">
+        {importNotice && (
+          <div
+            className={`mx-4 mt-3 mb-2 rounded-lg border px-3 py-2 text-xs ${
+              importNotice.type === "ok"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                : "border-red-200 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+            }`}
+          >
+            {importNotice.message}
+          </div>
+        )}
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="bg-zinc-50 text-zinc-500 border-b border-zinc-200 dark:bg-zinc-950 dark:border-zinc-800">

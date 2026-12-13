@@ -79,11 +79,14 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         .filter((x) => x.value > 0)
     : [];
 
-  const perSiteSeries = (data?.per_run_metrics || [])
-    .slice(0, 12)
+  const [siteLimit, setSiteLimit] = useState<"12" | "25" | "all">("all");
+  const allPerRun = data?.per_run_metrics || [];
+  const limitedPerRun = siteLimit === "all" ? allPerRun : allPerRun.slice(0, Number(siteLimit));
+  const perSiteSeries = limitedPerRun
+    .slice()
     .reverse()
     .map((r) => ({
-      site: (r.base_domain || r.start_url).replace(/^https?:\/\//, "").slice(0, 18),
+      site: (r.base_domain || r.start_url).replace(/^https?:\/\//, "").slice(0, 22),
       pages: r.total_pages_crawled || 0,
       wcagA: r.wcag_a_rules || 0,
       wcagAA: r.wcag_aa_rules || 0,
@@ -135,6 +138,16 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                   {b.name} ({b.total_sites} sites)
                 </option>
               ))}
+            </select>
+            <select
+              value={siteLimit}
+              onChange={(e) => setSiteLimit(e.target.value as "12" | "25" | "all")}
+              aria-label="Chart Website Limit"
+              className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+            >
+              <option value="all">All Sites ({allPerRun.length})</option>
+              <option value="25">Latest 25 Sites</option>
+              <option value="12">Latest 12 Sites</option>
             </select>
             <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -207,23 +220,32 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             <CardDescription>Side-by-side comparison across scanned URLs</CardDescription>
           </div>
         </CardHeader>
-        <CardContent className="h-80">
+        <CardContent className="h-96 overflow-x-auto">
           {perSiteSeries.length === 0 ? (
             <div className="h-full grid place-items-center text-xs text-zinc-500">No audited websites to chart yet.</div>
           ) : (
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={perSiteSeries} margin={{ top: 10, right: 20, left: 0, bottom: 20 }}>
-                <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
-                <XAxis dataKey="site" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Legend />
-                <Bar dataKey="pages" name="Pages Crawled" fill="#4f46e5" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="wcagA" name="WCAG A" stackId="v" fill="#dc2626" />
-                <Bar dataKey="wcagAA" name="WCAG AA" stackId="v" fill="#d97706" />
-                <Bar dataKey="wcagAAA" name="WCAG AAA" stackId="v" fill="#0284c7" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            <div style={{ width: perSiteSeries.length > 14 ? `${perSiteSeries.length * 42}px` : "100%", height: "100%" }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={perSiteSeries} margin={{ top: 10, right: 20, left: 0, bottom: 28 }}>
+                  <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
+                  <XAxis
+                    dataKey="site"
+                    tick={{ fontSize: 10 }}
+                    interval={0}
+                    angle={perSiteSeries.length > 12 ? -35 : 0}
+                    textAnchor={perSiteSeries.length > 12 ? "end" : "middle"}
+                    height={perSiteSeries.length > 12 ? 72 : 30}
+                  />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Legend />
+                  <Bar dataKey="pages" name="Pages Crawled" fill="#4f46e5" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="wcagA" name="WCAG A" stackId="v" fill="#dc2626" />
+                  <Bar dataKey="wcagAA" name="WCAG AA" stackId="v" fill="#d97706" />
+                  <Bar dataKey="wcagAAA" name="WCAG AAA" stackId="v" fill="#0284c7" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           )}
         </CardContent>
       </Card>
@@ -308,19 +330,28 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
               <CardDescription>Mean HTTP fetch latency across crawled pages</CardDescription>
             </div>
           </CardHeader>
-          <CardContent className="h-72">
+          <CardContent className="h-80 overflow-x-auto">
             {perSiteSeries.length === 0 ? (
               <div className="h-full grid place-items-center text-xs text-zinc-500">No latency metrics yet.</div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={perSiteSeries}>
-                  <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
-                  <XAxis dataKey="site" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 11 }} />
-                  <Tooltip />
-                  <Bar dataKey="latency" name="Avg Latency (ms)" fill="#059669" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+              <div style={{ width: perSiteSeries.length > 14 ? `${perSiteSeries.length * 42}px` : "100%", height: "100%" }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={perSiteSeries} margin={{ top: 10, right: 16, left: 0, bottom: 28 }}>
+                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
+                    <XAxis
+                      dataKey="site"
+                      tick={{ fontSize: 10 }}
+                      interval={0}
+                      angle={perSiteSeries.length > 12 ? -35 : 0}
+                      textAnchor={perSiteSeries.length > 12 ? "end" : "middle"}
+                      height={perSiteSeries.length > 12 ? 72 : 30}
+                    />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Bar dataKey="latency" name="Avg Latency (ms)" fill="#059669" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             )}
           </CardContent>
         </Card>

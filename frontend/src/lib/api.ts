@@ -25,6 +25,20 @@ export const api = {
 
   getRunReport: (runId: string) => requestJson<RunReportResponse>(`/api/runs/${encodeURIComponent(runId)}/report`),
 
+  importScanArchiveZip: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return requestJson<{
+      batch_id: string;
+      imported_count: number;
+      skipped_count: number;
+      error_count: number;
+      imported: Array<{ run_id: string; start_url: string; base_domain: string; pages: number; violations: number }>;
+      skipped: Array<{ run_id: string; start_url: string; base_domain: string }>;
+      errors: Array<{ folder: string; error: string }>;
+    }>("/api/runs/import-zip", { method: "POST", body: fd });
+  },
+
   parseCsvFile: (file: File) => {
     const fd = new FormData();
     fd.append("file", file);

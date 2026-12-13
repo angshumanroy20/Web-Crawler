@@ -164,7 +164,7 @@ export const App: React.FC = () => {
           </TabsContent>
 
           <TabsContent value="reports" className="mt-0">
-            <ReportsHistory runs={overview.runs} onOpenReport={(rid) => setInspectRunId(rid)} />
+            <ReportsHistory runs={overview.runs} onOpenReport={(rid) => setInspectRunId(rid)} onRefresh={refresh} />
           </TabsContent>
 
           <TabsContent value="benchmark" className="mt-0">

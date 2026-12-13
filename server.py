@@ -39,6 +39,7 @@ from database import (
     list_runs,
 )
 from report_generator import build_batch_zip_bytes, build_run_zip_bytes, ensure_run_artifacts, safe_folder_slug
+from report_importer import import_scan_archive_zip
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -678,6 +679,23 @@ def create_handler(manager: AuditManager, benchmark_manager: BenchmarkManager = 
                     did = m_b_del.group(1)
                     ok = benchmark_manager.remove_university(did)
                     return self._send_json(HTTPStatus.OK, {"removed": ok, "dataset_id": did})
+
+                if path == "/api/runs/import-zip":
+                    ctype = self.headers.get("Content-Type", "")
+                    body = self._read_body()
+                    if "multipart/form-data" not in ctype:
+                        return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Expected multipart/form-data ZIP upload."})
+                    _, files_map, files_list = parse_multipart_form(ctype, body)
+                    zobj = files_map.get("file") or (files_list[0] if files_list else None)
+                    if not zobj or not zobj.get("content"):
+                        return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "No ZIP archive provided."})
+                    res = import_scan_archive_zip(
+                        zobj["content"],
+                        db_path=manager.db_path,
+                        reports_root=manager.reports_root,
+                        archive_name=zobj.get("filename") or "",
+                    )
+                    return self._send_json(HTTPStatus.OK, res)
 
                 m_cancel = re.fullmatch(r"/api/runs/([^/]+)/cancel", path)
                 if m_cancel:
