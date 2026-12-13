@@ -27,12 +27,14 @@ import json
 import os
 import shutil
 import sys
+import time
 import urllib.request
 from datetime import datetime
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
+from crawl_site import USER_AGENT, _PW_LAUNCH_LOCK, is_login_url, is_login_wall_page
 from database import (
     DEFAULT_DB_PATH,
     finish_run,
@@ -306,9 +308,10 @@ def execute_axe_core(page, axe_script, tags=None):
                 reject(new Error('axe-core is not defined on the window object'));
                 return;
             }
+            const timer = setTimeout(() => reject(new Error('axe-core execution timeout (35s)')), 35000);
             axe.run(document, options)
-                .then(results => resolve(results))
-                .catch(err => reject(err));
+                .then(results => { clearTimeout(timer); resolve(results); })
+                .catch(err => { clearTimeout(timer); reject(err); });
         });
     }"""
     results = page.evaluate(run_script, axe_options)
@@ -347,7 +350,10 @@ def execute_ibm_equal_access(page, ibm_script, policies=None):
                 }
             }
         }
-        const report = await checker.check(document, policies);
+        const report = await Promise.race([
+            checker.check(document, policies),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('IBM Equal Access check timeout (35s)')), 35000))
+        ]);
         return {
             results: report.results || [],
             ruleMap: ruleMap,
@@ -418,16 +424,32 @@ def run_scan(
             except Exception:
                 pass
 
+    has_credentials = bool(cookie or cookies_file or storage_state)
+
     if pages_data is None:
         pages_data = load_sitemap_data(sitemap_path)
     target_pages = [
         (url, meta) for url, meta in pages_data.items()
-        if meta.get("status") == 200 and meta.get("title") is not None
+        if isinstance(meta.get("status"), int)
+        and 200 <= meta["status"] < 400
+        and meta.get("status") != "skipped_login"
+        and (has_credentials or (not is_login_url(url) and not is_login_url(meta.get("final_url", ""))))
     ]
 
+    # Fallback: if crawler was blocked (e.g., WAF/SSL/timeout) on root URL and not login-gated, attempt direct Playwright load
+    if not target_pages and pages_data:
+        for url, meta in pages_data.items():
+            st = meta.get("status")
+            if st in ("skipped_login", "blocked_by_robots"):
+                continue
+            if not has_credentials and is_login_url(url):
+                continue
+            target_pages.append((url, meta))
+            break
+
     if not target_pages:
-        print("[!] No crawled pages with HTTP 200 found to scan.")
-        emit("No crawled HTML pages with HTTP 200 found to scan.", stage="scanning", pages_scanned=0, total_to_scan=0)
+        print("[!] No public HTML pages found to scan (skipped login/error pages).")
+        emit("No public HTML pages available to scan (login-protected or unreachable).", stage="scanning", pages_scanned=0, total_to_scan=0)
         if run_id:
             try:
                 finish_run(run_id, db_path=db_path)
@@ -496,35 +518,79 @@ def run_scan(
     active_axe_version = "unknown"
     active_ibm_version = "unknown"
 
+    _ABORT_EXTS = (".mp4", ".webm", ".avi", ".mov", ".mp3", ".wav", ".pdf", ".zip", ".rar", ".gz", ".exe", ".dmg", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx")
+    _LAUNCH_ARGS = [
+        "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+        "--disable-extensions", "--mute-audio", "--disable-background-networking",
+        "--disable-default-apps",
+    ]
+
     with sync_playwright() as pw:
-        browser = None
-        for channel in [None, "chrome", "msedge"]:
+        def _launch_browser():
+            last_exc = None
+            for attempt in range(3):
+                with _PW_LAUNCH_LOCK:
+                    for channel in [None, "chrome", "msedge"]:
+                        try:
+                            b = pw.chromium.launch(headless=headless, channel=channel, args=_LAUNCH_ARGS) if channel else pw.chromium.launch(headless=headless, args=_LAUNCH_ARGS)
+                            return b
+                        except Exception as exc:
+                            last_exc = exc
+                time.sleep(1.5 * (attempt + 1))
+            raise RuntimeError(f"Failed to launch Playwright Chromium after 3 attempts: {last_exc}")
+
+        def _setup_page(ctx):
+            pg = ctx.new_page()
+            pg.set_default_timeout(25000)
+
+            def _on_dialog(dlg):
+                try:
+                    dlg.dismiss()
+                except Exception:
+                    pass
+
+            def _on_route(route):
+                try:
+                    req_url = route.request.url.split("?")[0].lower()
+                    if req_url.endswith(_ABORT_EXTS):
+                        route.abort()
+                        return
+                except Exception:
+                    pass
+                route.continue_()
+
+            pg.on("dialog", _on_dialog)
             try:
-                browser = pw.chromium.launch(headless=headless, channel=channel)
-                break
+                pg.route("**/*", _on_route)
             except Exception:
-                continue
-        if not browser:
-            browser = pw.chromium.launch(headless=headless)
+                pass
+            return pg
 
-        context_kwargs = {}
-        if storage_state:
-            context_kwargs["storage_state"] = storage_state
-        context = browser.new_context(**context_kwargs)
+        def _create_context_and_page(b):
+            ctx_kw = {
+                "ignore_https_errors": True,
+                "user_agent": USER_AGENT,
+            }
+            if storage_state:
+                ctx_kw["storage_state"] = storage_state
+            ctx = b.new_context(**ctx_kw)
+            cookie_list = load_playwright_cookies(
+                cookie_str=cookie,
+                cookies_file=cookies_file,
+                default_url=target_pages[0][0] if target_pages else None
+            )
+            if cookie_list:
+                try:
+                    ctx.add_cookies(cookie_list)
+                    print(f"[*] Injected {len(cookie_list)} session cookies into Playwright context.")
+                except Exception as e:
+                    print(f"[!] Warning: failed to inject cookies: {e}")
 
-        cookie_list = load_playwright_cookies(
-            cookie_str=cookie,
-            cookies_file=cookies_file,
-            default_url=target_pages[0][0] if target_pages else None
-        )
-        if cookie_list:
-            try:
-                context.add_cookies(cookie_list)
-                print(f"[*] Injected {len(cookie_list)} session cookies into Playwright context.")
-            except Exception as e:
-                print(f"[!] Warning: failed to inject cookies: {e}")
+            pg = _setup_page(ctx)
+            return ctx, pg
 
-        page = context.new_page()
+        browser = _launch_browser()
+        context, page = _create_context_and_page(browser)
 
         try:
             for i, (url, meta) in enumerate(target_pages, 1):
@@ -534,6 +600,12 @@ def run_scan(
                     break
                 title = meta.get("title", "")
                 depth = meta.get("depth", 0)
+
+                if not has_credentials and depth > 0 and is_login_url(url):
+                    print(f"[{i}/{len(target_pages)}] [-] Skipping login URL (no credentials): {url}")
+                    emit(f"[{i}/{len(target_pages)}] Skipped login page (no credentials): {url}", stage="scanning", pages_scanned=i, total_to_scan=len(target_pages))
+                    continue
+
                 print(f"[{i}/{len(target_pages)}] Scanning (depth {depth}): {url}")
                 emit(
                     f"[{i}/{len(target_pages)}] Scanning {url} ({engine})",
@@ -546,18 +618,75 @@ def run_scan(
                 axe_raw = None
                 ibm_raw = None
                 scan_error = None
+                skipped_for_login = False
 
                 try:
-                    page.goto(url, wait_until="load", timeout=30000)
-                    if axe_script:
-                        axe_raw = execute_axe_core(page, axe_script, tags=tags)
-                        active_axe_version = axe_raw.get("axe_version", active_axe_version)
-                    if ibm_script:
-                        ibm_raw = execute_ibm_equal_access(page, ibm_script, policies=ibm_policies)
-                        active_ibm_version = ibm_raw.get("ibm_version", active_ibm_version)
+                    try:
+                        page.goto(url, wait_until="domcontentloaded", timeout=22000)
+                    except Exception as nav_exc:
+                        if "timeout" in str(nav_exc).lower():
+                            cur_u = page.url or ""
+                            if cur_u.startswith(("chrome-error://", "about:neterror")) or len(page.content() or "") < 300:
+                                raise nav_exc
+                        else:
+                            raise nav_exc
+                    try:
+                        page.wait_for_load_state("load", timeout=3500)
+                    except Exception:
+                        pass
+                    try:
+                        page.wait_for_timeout(350)
+                    except Exception:
+                        pass
+
+                    cur_url = page.url or url
+                    if cur_url.startswith(("chrome-error://", "about:neterror")):
+                        raise RuntimeError("Blocked by browser TLS/network error page")
+
+                    try:
+                        live_title = (page.title() or "").strip()
+                        if live_title and not title:
+                            title = live_title
+                    except Exception:
+                        live_title = title
+
+                    if not has_credentials:
+                        try:
+                            cur_html = page.content()
+                        except Exception:
+                            cur_html = ""
+                        if is_login_wall_page(cur_url, cur_html, title=live_title, is_root=(depth == 0)):
+                            skipped_for_login = True
+                            print(f"  [-] Skipped login wall (no credentials provided): {cur_url}")
+                            emit(f"[{i}/{len(target_pages)}] Skipped login wall (no credentials): {cur_url}", stage="scanning", pages_scanned=i, total_to_scan=len(target_pages))
+
+                    if not skipped_for_login:
+                        if axe_script:
+                            axe_raw = execute_axe_core(page, axe_script, tags=tags)
+                            active_axe_version = axe_raw.get("axe_version", active_axe_version)
+                        if ibm_script:
+                            ibm_raw = execute_ibm_equal_access(page, ibm_script, policies=ibm_policies)
+                            active_ibm_version = ibm_raw.get("ibm_version", active_ibm_version)
                 except Exception as e:
                     scan_error = str(e)
                     print(f"  [Error scanning {url}]: {scan_error}")
+                    if any(tok in scan_error.lower() for tok in ("has been closed", "crashed", "target closed", "execution context")):
+                        try:
+                            if page.is_closed():
+                                page = _setup_page(context)
+                        except Exception:
+                            try:
+                                browser.close()
+                            except Exception:
+                                pass
+                            try:
+                                browser = _launch_browser()
+                                context, page = _create_context_and_page(browser)
+                            except Exception:
+                                pass
+
+                if skipped_for_login:
+                    continue
 
                 # ------------------------------------------------------------------
                 # 1. Process Axe-Core Results
@@ -747,7 +876,7 @@ def run_scan(
                             "page_title": title,
                             "depth": depth,
                             "wcag_level": lvl,
-                            "wcag_criteria": gv["wcag_criteria"],
+                            "wcag_criteria": gv["wcag_criteria"] or "N/A",
                             "impact": impact,
                             "rule_id": rid,
                             "instances": len(gv["nodes"]),
@@ -910,8 +1039,8 @@ def run_scan(
                     # Build detailed criteria-level side-by-side rows
                     all_crit_on_page = sorted(list(axe_crit_set | ibm_crit_set))
                     for c in all_crit_on_page:
-                        c_axe_rows = [r for r in axe_page_rows if c in [x.strip() for x in r["wcag_criteria"].split(",")]]
-                        c_ibm_rows = [r for r in ibm_page_rows if c in [x.strip() for x in r["wcag_criteria"].split(",")]]
+                        c_axe_rows = [r for r in axe_page_rows if c in [x.strip() for x in (r.get("wcag_criteria") or "N/A").split(",")]]
+                        c_ibm_rows = [r for r in ibm_page_rows if c in [x.strip() for x in (r.get("wcag_criteria") or "N/A").split(",")]]
 
                         if c_axe_rows and c_ibm_rows:
                             status = "Both Engines (Consensus)"
@@ -990,7 +1119,10 @@ def run_scan(
                     current_url=url,
                 )
         finally:
-            browser.close()
+            try:
+                browser.close()
+            except Exception:
+                pass
 
     if run_id:
         try:

@@ -17,14 +17,21 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
+import threading
 import time
+
+_PW_LAUNCH_LOCK = threading.Lock()
 from collections import deque
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urldefrag, urlunparse
 from urllib.robotparser import RobotFileParser
 
 import requests
+import urllib3
 from bs4 import BeautifulSoup
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 from database import (
     DEFAULT_DB_PATH,
@@ -33,7 +40,16 @@ from database import (
     start_run as db_start_run,
 )
 
-USER_AGENT = "SiteAuditCrawler/1.0 (+mailto:you@example.com)"
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+DEFAULT_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Upgrade-Insecure-Requests": "1",
+}
 DEFAULT_DELAY = 0.5
 DEFAULT_MAX_PAGES = 10000
 
@@ -66,6 +82,76 @@ DANGEROUS_PATTERNS = (
     "/delete", "/remove", "/cancel", "/unsubscribe",
     "/account/delete", "/users/delete"
 )
+
+_LOGIN_EXACT_SEGMENTS = {
+    "login", "signin", "sign-in", "sign_in", "log-in", "logon", "auth",
+    "authenticate", "sso", "cas", "oauth", "oauth2", "saml", "adfs",
+    "shibboleth", "wp-login", "wp-login.php", "wp-admin", "forgot-password",
+    "forgot_password", "reset-password", "reset_password", "recover-password",
+    "change-password", "signup", "sign-up", "sign_up",
+}
+_LOGIN_COMPOUND_RE = re.compile(
+    r"^(?:(?:student|faculty|staff|employee|user|users|member|alumni|parent|candidate|applicant|admin|erp|lms|moodle|portal|webmail|mail)[-_.]?)?"
+    r"(?:login|signin|sign-in|sign_in|logon|auth|authenticate)"
+    r"(?:[-_.]?(?:page|portal|form|index))?(?:\.(?:php|aspx?|jsp|jsf|do|cfm|cgi|html?))?$",
+    re.IGNORECASE,
+)
+_LOGIN_TITLE_RE = re.compile(
+    r"\b(log\s*in|sign\s*in|login|signin|sso|single\s*sign[-\s]*on|authentication|student\s*portal\s*login|erp\s*login)\b",
+    re.IGNORECASE,
+)
+_BLOCK_OR_ERROR_TITLES = (
+    "just a moment", "attention required", "access denied", "403 forbidden",
+    "privacy error", "your connection is not private", "this site can't be reached",
+    "security risk", "certificate error",
+)
+
+
+def is_login_url(url):
+    """Returns True if URL clearly targets a login/SSO/auth portal page."""
+    if not url:
+        return False
+    p = urlparse(url)
+    path_lower = (p.path or "").lower()
+    if path_lower in ("", "/"):
+        return False
+    segments = [s for s in path_lower.split("/") if s]
+    for seg in segments:
+        if seg in _LOGIN_EXACT_SEGMENTS or _LOGIN_COMPOUND_RE.match(seg):
+            return True
+    # Query redirect params paired with login/portal terms
+    q_lower = (p.query or "").lower()
+    if any(k in q_lower for k in ("returnurl=", "redirect_uri=", "login_required=")):
+        if any(tok in path_lower for tok in ("login", "signin", "auth", "sso", "account", "portal")):
+            return True
+    return False
+
+
+def is_login_wall_page(final_url, html_text, title="", is_root=False):
+    """
+    Detects whether a fetched/rendered page is an authentication/login gate rather than public content.
+    Carefully avoids false positives on homepages with many public navigation links.
+    """
+    if final_url and not is_root and is_login_url(final_url):
+        return True
+
+    low_html = (html_text or "").lower()
+    has_pw_field = bool(re.search(r'<input[^>]+type=["\']?password["\']?', low_html))
+    if not has_pw_field:
+        return False
+
+    low_title = (title or "").strip().lower()
+    if final_url and is_login_url(final_url):
+        return True
+    if _LOGIN_TITLE_RE.search(low_title):
+        return True
+
+    # Strip tags roughly to check if main body is short authentication form only
+    visible_text = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>|<[^>]+>", " ", html_text or "", flags=re.IGNORECASE)
+    visible_text = re.sub(r"\s+", " ", visible_text).strip()
+    if len(visible_text) < 1600 and any(w in visible_text.lower() for w in ("password", "username", "sign in", "log in", "forgot password")):
+        return True
+    return False
 
 
 def is_safe_link(url):
@@ -335,8 +421,8 @@ def same_site(url, base_domain, include_subdomains=True):
         return strip(host) == strip(base_domain)
 
 
-def check_robots(url, session, robots_cache):
-    """Checks robots.txt for the specific host, caching parsers per host."""
+def check_robots(url, session, robots_cache, insecure_hosts=None):
+    """Checks robots.txt for the specific host, tolerating SSL cert issues and WAF 403s on /robots.txt."""
     parsed = urlparse(url)
     scheme = parsed.scheme or "https"
     host = parsed.netloc.lower().split(":")[0]
@@ -345,13 +431,18 @@ def check_robots(url, session, robots_cache):
         rp = RobotFileParser()
         robots_url = f"{scheme}://{host}/robots.txt"
         rp.set_url(robots_url)
+        verify_ssl = not (insecure_hosts and host in insecure_hosts)
         try:
-            r_rob = session.get(robots_url, timeout=10)
-            if r_rob.ok:
+            try:
+                r_rob = session.get(robots_url, timeout=8, verify=verify_ssl)
+            except requests.exceptions.SSLError:
+                if insecure_hosts is not None:
+                    insecure_hosts.add(host)
+                r_rob = session.get(robots_url, timeout=8, verify=False)
+            if r_rob.ok and "text/html" not in (r_rob.headers.get("Content-Type", "").lower()):
                 rp.parse(r_rob.text.splitlines())
-            elif r_rob.status_code in (401, 403):
-                rp.disallow_all = True
             else:
+                # 401/403 on robots.txt from WAF/Cloudflare or HTML error page -> allow public crawl
                 rp.allow_all = True
         except Exception:
             rp.allow_all = True
@@ -360,18 +451,29 @@ def check_robots(url, session, robots_cache):
     return robots_cache[host].can_fetch(USER_AGENT, url)
 
 
-def sitemap_urls(session, base, base_domain, include_subdomains=True):
+def sitemap_urls(session, base, base_domain, include_subdomains=True, insecure_hosts=None):
     """Seed the queue from sitemap.xml if one exists (finds orphan pages)."""
     found = []
+    host = urlparse(base).netloc.lower().split(":")[0]
+    verify_ssl = not (insecure_hosts and host in insecure_hosts)
+
+    def _get(u):
+        try:
+            return session.get(u, timeout=8, verify=verify_ssl)
+        except requests.exceptions.SSLError:
+            if insecure_hosts is not None:
+                insecure_hosts.add(host)
+            return session.get(u, timeout=8, verify=False)
+
     try:
-        r = session.get(urljoin(base, "/sitemap.xml"), timeout=10)
+        r = _get(urljoin(base, "/sitemap.xml"))
         if r.ok:
             soup = BeautifulSoup(r.text, "xml")
             locs = [l.text.strip() for l in soup.find_all("loc")]
-            for loc in locs:
+            for loc in locs[:50]:
                 if loc.endswith(".xml"):
                     try:
-                        sub = session.get(loc, timeout=10)
+                        sub = _get(loc)
                         found += [l.text.strip() for l in BeautifulSoup(sub.text, "xml").find_all("loc")]
                     except Exception:
                         pass
@@ -443,8 +545,10 @@ def crawl(
     limit_str = f"{max_pages} pages" if max_pages and max_pages > 0 else "unlimited"
     print(f"[*] Max pages limit: {limit_str}, Politeness delay: {delay}s")
 
+    has_credentials = bool(cookie or cookies_file or custom_headers)
+
     session = requests.Session()
-    session.headers["User-Agent"] = USER_AGENT
+    session.headers.update(DEFAULT_HEADERS)
 
     if custom_headers:
         for h in custom_headers:
@@ -462,146 +566,388 @@ def crawl(
     else:
         print("[*] robots.txt compliance is ENABLED\n")
 
+    if not has_credentials:
+        print("[*] No authentication credentials provided: login/SSO pages will be skipped automatically.\n")
+
     robots_cache = {}
+    insecure_ssl_hosts = set()
+    use_playwright_site = False
+    pw_ctx_holder = {"pw": None, "browser": None, "context": None, "page": None}
+
+    def _close_pw():
+        for k in ("context", "browser", "pw"):
+            obj = pw_ctx_holder.get(k)
+            if obj is not None:
+                try:
+                    if k == "pw":
+                        obj.stop()
+                    else:
+                        obj.close()
+                except Exception:
+                    pass
+                pw_ctx_holder[k] = None
+        pw_ctx_holder["page"] = None
+
+    def _get_pw_page():
+        if pw_ctx_holder["page"] is not None:
+            try:
+                if not pw_ctx_holder["page"].is_closed():
+                    return pw_ctx_holder["page"]
+            except Exception:
+                pass
+        from playwright.sync_api import sync_playwright
+
+        if pw_ctx_holder["pw"] is None:
+            with _PW_LAUNCH_LOCK:
+                pw_ctx_holder["pw"] = sync_playwright().start()
+                pw = pw_ctx_holder["pw"]
+                browser = None
+                launch_args = [
+                    "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+                    "--disable-extensions", "--mute-audio", "--disable-background-networking",
+                ]
+                for channel in (None, "chrome", "msedge"):
+                    try:
+                        browser = pw.chromium.launch(headless=True, channel=channel, args=launch_args) if channel else pw.chromium.launch(headless=True, args=launch_args)
+                        break
+                    except Exception:
+                        continue
+                if browser is None:
+                    browser = pw.chromium.launch(headless=True, args=launch_args)
+            pw_ctx_holder["browser"] = browser
+            context = browser.new_context(ignore_https_errors=True, user_agent=USER_AGENT)
+            pw_ctx_holder["context"] = context
+            if cookie or cookies_file:
+                try:
+                    from wcag_scan import load_playwright_cookies
+                    ck = load_playwright_cookies(cookie_str=cookie, cookies_file=cookies_file, default_url=start_url)
+                    if ck:
+                        context.add_cookies(ck)
+                except Exception:
+                    pass
+        page_obj = pw_ctx_holder["context"].new_page()
+        page_obj.set_default_timeout(20000)
+        try:
+            page_obj.add_init_script(STEALTH_INIT_SCRIPT)
+        except Exception:
+            pass
+        page_obj.on("dialog", lambda d: d.dismiss() if hasattr(d, "dismiss") else None)
+        pw_ctx_holder["page"] = page_obj
+        return page_obj
+
+    def _fetch_via_playwright(target_url):
+        try:
+            pg = _get_pw_page()
+            resp_pw = None
+            try:
+                resp_pw = pg.goto(target_url, wait_until="domcontentloaded", timeout=22000)
+            except Exception as nav_exc:
+                if "timeout" in str(nav_exc).lower():
+                    try:
+                        cur_u = pg.url or ""
+                        if cur_u.startswith(("chrome-error://", "about:neterror")) or len(pg.content() or "") < 300:
+                            raise nav_exc
+                    except Exception:
+                        raise nav_exc
+                else:
+                    raise nav_exc
+            try:
+                pg.wait_for_load_state("load", timeout=3500)
+            except Exception:
+                pass
+            try:
+                pg.wait_for_timeout(450)
+            except Exception:
+                pass
+            cur_url = pg.url or target_url
+            if cur_url.startswith(("chrome-error://", "about:neterror")):
+                return None, cur_url, "", "", "Browser security/network error page"
+            st_code = resp_pw.status if resp_pw else 200
+            html_content = pg.content()
+            pg_title = ""
+            try:
+                pg_title = (pg.title() or "").strip()
+            except Exception:
+                pass
+            if any(bt in pg_title.lower() for bt in _BLOCK_OR_ERROR_TITLES) and len(html_content) < 6000:
+                return None, cur_url, "", pg_title, f"Blocked or error page ({pg_title})"
+            return st_code, cur_url, html_content, pg_title, None
+        except Exception as pwe:
+            _close_pw()
+            return None, target_url, "", "", str(pwe)
+
+    def _extract_links_and_meta(html_text, final_url, cur_depth, source_url, allowed_domain):
+        soup = BeautifulSoup(html_text or "", "html.parser")
+        title_str = (soup.title.string or "").strip() if soup.title and soup.title.string else ""
+        base_tag = soup.find("base", href=True)
+        resolve_base = urljoin(final_url, base_tag["href"].strip()) if base_tag else final_url
+
+        found_internal, found_external = set(), set()
+        raw_hrefs = []
+        for tag in soup.find_all(["a", "area"], href=True):
+            raw_hrefs.append(tag["href"])
+        for tag in soup.find_all(["iframe", "frame"], src=True):
+            raw_hrefs.append(tag["src"])
+
+        for raw_href in raw_hrefs:
+            href = (raw_href or "").strip()
+            if not href or href.startswith(("mailto:", "tel:", "javascript:", "#", "data:")):
+                continue
+            link = normalize(urljoin(resolve_base, href))
+            parsed_link = urlparse(link)
+            if parsed_link.scheme not in ("http", "https"):
+                continue
+            if same_site(link, allowed_domain, include_subdomains):
+                if link.lower().endswith(SKIP_EXT):
+                    continue
+                if not is_safe_link(link):
+                    continue
+                if not has_credentials and is_login_url(link):
+                    continue
+                found_internal.add(link)
+                if link not in seen:
+                    seen.add(link)
+                    queue.append((link, cur_depth + 1, source_url))
+            else:
+                found_external.add(link)
+        return title_str, sorted(found_internal), sorted(found_external)
 
     queue = deque([(start_url, 0, None)])  # (url, depth, found_on)
     seen = {start_url}
 
-    # Optionally seed with sitemap
-    for u in sitemap_urls(session, start_url, base_domain, include_subdomains):
+    # Optionally seed with sitemap (skipping login/SSO links when unauthenticated)
+    for u in sitemap_urls(session, start_url, base_domain, include_subdomains, insecure_hosts=insecure_ssl_hosts):
         n = normalize(u)
-        if same_site(n, base_domain, include_subdomains) and is_safe_link(n) and n not in seen:
+        if same_site(n, base_domain, include_subdomains) and is_safe_link(n) and (has_credentials or not is_login_url(n)) and n not in seen:
             seen.add(n)
             queue.append((n, 1, "sitemap.xml"))
 
     pages = {}
 
-    while queue:
-        if cancel_event and cancel_event.is_set():
-            print("\n[!] Crawl cancelled by user.")
-            emit("Crawl cancelled by user.", stage="cancelled", pages_crawled=len(pages), queued=len(queue))
-            break
-
-        if max_pages and max_pages > 0 and len(pages) >= max_pages:
-            print(f"\n[!] Reached page limit ({max_pages}). Stopping crawl.")
-            break
-
-        url, depth, parent = queue.popleft()
-
-        if not ignore_robots and not check_robots(url, session, robots_cache):
-            blocked_rec = {"url": url, "depth": depth, "status": "blocked_by_robots", "found_on": parent}
-            pages[url] = blocked_rec
-            if run_id:
-                try:
-                    db_record_page(run_id, blocked_rec, db_path=db_path)
-                except Exception:
-                    pass
-            print(f"[-] [robots.txt disallowed] {url}")
-            continue
-
-        # Scrapy-inspired retry & exponential backoff
-        t0 = time.time()
-        max_retries = 3
-        resp = None
-        err_msg = None
-        for attempt in range(max_retries):
-            try:
-                resp = session.get(url, timeout=15, allow_redirects=True)
-                if resp.status_code in (429, 502, 503, 504) and attempt < max_retries - 1:
-                    retry_after = resp.headers.get("Retry-After")
-                    sleep_time = float(retry_after) if retry_after and retry_after.isdigit() else (2 ** attempt * 1.5)
-                    print(f"  [!] HTTP {resp.status_code} on {url}. Backing off {sleep_time:.1f}s (retry {attempt + 1}/{max_retries})...")
-                    time.sleep(sleep_time)
-                    continue
-                break
-            except (requests.Timeout, requests.ConnectionError) as e:
-                if attempt < max_retries - 1:
-                    sleep_time = 2 ** attempt * 1.0
-                    print(f"  [!] Connection issue on {url}. Retrying in {sleep_time:.1f}s...")
-                    time.sleep(sleep_time)
-                else:
-                    err_msg = str(e)
-                    break
-            except requests.RequestException as e:
-                err_msg = str(e)
+    try:
+        while queue:
+            if cancel_event and cancel_event.is_set():
+                print("\n[!] Crawl cancelled by user.")
+                emit("Crawl cancelled by user.", stage="cancelled", pages_crawled=len(pages), queued=len(queue))
                 break
 
-        resp_time_ms = round((time.time() - t0) * 1000, 2)
+            if max_pages and max_pages > 0 and len(pages) >= max_pages:
+                print(f"\n[!] Reached page limit ({max_pages}). Stopping crawl.")
+                break
 
-        if resp is None:
-            err_rec = {"url": url, "depth": depth, "status": f"error: {err_msg}", "found_on": parent, "response_time_ms": resp_time_ms}
-            pages[url] = err_rec
+            url, depth, parent = queue.popleft()
+
+            # Pre-fetch skip for login/SSO pages when no credentials were provided
+            if not has_credentials and depth > 0 and is_login_url(url):
+                print(f"[-] [Skipped login URL - no credentials] {url}")
+                emit(f"Skipped login URL (no credentials): {url}", stage="crawling", pages_crawled=len(pages), queued=len(queue))
+                continue
+
+            if not ignore_robots and not check_robots(url, session, robots_cache, insecure_hosts=insecure_ssl_hosts):
+                blocked_rec = {"url": url, "depth": depth, "status": "blocked_by_robots", "found_on": parent}
+                pages[url] = blocked_rec
+                if run_id:
+                    try:
+                        db_record_page(run_id, blocked_rec, db_path=db_path)
+                    except Exception:
+                        pass
+                print(f"[-] [robots.txt disallowed] {url}")
+                continue
+
+            t0 = time.time()
+            resp = None
+            err_msg = None
+            pw_status = None
+            pw_final_url = None
+            pw_html = None
+            pw_title = ""
+
+            if not use_playwright_site:
+                req_host = urlparse(url).netloc.lower().split(":")[0]
+                verify_ssl = req_host not in insecure_ssl_hosts
+                max_retries = 2
+                for attempt in range(max_retries):
+                    try:
+                        resp = session.get(url, timeout=18, allow_redirects=True, verify=verify_ssl)
+                        if resp.status_code in (429, 502, 503, 504) and attempt < max_retries - 1:
+                            retry_after = resp.headers.get("Retry-After")
+                            sleep_time = float(retry_after) if retry_after and retry_after.isdigit() else 1.5
+                            print(f"  [!] HTTP {resp.status_code} on {url}. Retrying in {sleep_time:.1f}s...")
+                            time.sleep(sleep_time)
+                            continue
+                        break
+                    except requests.exceptions.SSLError:
+                        insecure_ssl_hosts.add(req_host)
+                        verify_ssl = False
+                        try:
+                            resp = session.get(url, timeout=18, allow_redirects=True, verify=False)
+                            print(f"  [*] Bypassed invalid/self-signed SSL cert for {req_host}")
+                            break
+                        except Exception as e2:
+                            err_msg = str(e2)
+                            break
+                    except (requests.Timeout, requests.ConnectionError) as e:
+                        if attempt < max_retries - 1:
+                            time.sleep(1.0)
+                        else:
+                            err_msg = str(e)
+                            # On HTTPS homepage connection refusal/timeout, try HTTP scheme fallback once
+                            if depth == 0 and url.startswith("https://"):
+                                try:
+                                    http_alt = "http://" + url[len("https://"):]
+                                    resp = session.get(http_alt, timeout=18, allow_redirects=True, verify=False)
+                                    err_msg = None
+                                    print(f"  [*] Fallback to HTTP succeeded for {http_alt}")
+                                except Exception:
+                                    pass
+                            break
+                    except requests.RequestException as e:
+                        err_msg = str(e)
+                        break
+
+                # Fallback to headless Playwright if WAF/Cloudflare/403 blocked or root SPA has <=1 links
+                need_pw = False
+                if resp is None:
+                    need_pw = True
+                elif resp.status_code in (403, 406, 429, 503):
+                    need_pw = True
+                elif depth == 0 and resp.status_code == 200:
+                    pre_html = resp.text or ""
+                    low_pre = pre_html.lower()
+                    soup_pre = BeautifulSoup(pre_html, "html.parser")
+                    pre_links = len(soup_pre.find_all("a", href=True))
+                    pre_title = ((soup_pre.title.string or "") if soup_pre.title else "").lower()
+                    non_script_html = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>", "", low_pre, flags=re.IGNORECASE)
+                    visible_txt_len = len(re.sub(r"<[^>]+>", " ", non_script_html).strip())
+                    has_spa_shell = (
+                        any(m in low_pre for m in ("just a moment", "enable javascript"))
+                        or bool(re.search(r'<div[^>]+id=["\']?(?:root|app|__next)["\']?[^>]*>\s*</div>|<app-root[^>]*>\s*</app-root>', non_script_html))
+                    )
+                    looks_unrendered_js = (pre_links <= 1 and "<script" in low_pre and visible_txt_len < 120)
+                    if has_spa_shell or looks_unrendered_js or any(bt in pre_title for bt in _BLOCK_OR_ERROR_TITLES):
+                        need_pw = True
+
+                if need_pw:
+                    emit(f"Using headless Chromium fallback for {url} (WAF/SSL/JS rendering)...", stage="crawling", pages_crawled=len(pages), queued=len(queue))
+                    pw_status, pw_final_url, pw_html, pw_title, pw_err = _fetch_via_playwright(url)
+                    if pw_status and 200 <= pw_status < 400 and pw_html:
+                        use_playwright_site = True
+                        err_msg = None
+                    elif resp is None and pw_err:
+                        err_msg = pw_err
+            else:
+                pw_status, pw_final_url, pw_html, pw_title, pw_err = _fetch_via_playwright(url)
+                if pw_err:
+                    err_msg = pw_err
+
+            resp_time_ms = round((time.time() - t0) * 1000, 2)
+
+            if pw_html is not None and pw_status is not None:
+                status_val = pw_status
+                final = normalize(pw_final_url or url)
+                html_body = pw_html
+                ctype = "text/html; charset=utf-8"
+            elif resp is not None:
+                status_val = resp.status_code
+                final = normalize(resp.url)
+                html_body = resp.text or ""
+                ctype = resp.headers.get("Content-Type", "")
+                if not ctype and "<html" in html_body[:400].lower():
+                    ctype = "text/html"
+            else:
+                err_rec = {"url": url, "depth": depth, "status": f"error: {err_msg}", "found_on": parent, "response_time_ms": resp_time_ms}
+                pages[url] = err_rec
+                if run_id:
+                    try:
+                        db_record_page(run_id, err_rec, db_path=db_path)
+                    except Exception:
+                        pass
+                print(f"[!] [error] {url}: {err_msg}")
+                emit(f"[!] Crawl error on {url}: {err_msg}", stage="crawling", pages_crawled=len(pages), queued=len(queue))
+                continue
+
+            # If root page redirected to a canonical host (e.g. www -> portal or alternate institutional domain), adapt base_domain
+            if depth == 0 and final and not same_site(final, base_domain, include_subdomains):
+                fin_host = urlparse(final).netloc.lower()
+                if fin_host and not is_login_url(final):
+                    base_domain = extract_base_domain(fin_host) if include_subdomains else (fin_host[4:] if fin_host.startswith("www.") else fin_host)
+
+            is_html = ("text/html" in ctype.lower() or "application/xhtml" in ctype.lower() or "<html" in html_body[:400].lower())
+            page_title = pw_title
+            if not page_title and is_html:
+                m_t = re.search(r"<title[^>]*>(.*?)</title>", html_body, re.IGNORECASE | re.DOTALL)
+                if m_t:
+                    page_title = re.sub(r"\s+", " ", m_t.group(1)).strip()
+
+            # Detect login gate / auth redirect when no credentials were provided
+            if not has_credentials and is_html and is_login_wall_page(final, html_body, title=page_title, is_root=(depth == 0)):
+                if depth == 0:
+                    skip_rec = {
+                        "url": url,
+                        "final_url": final,
+                        "depth": depth,
+                        "status": "skipped_login",
+                        "found_on": parent,
+                        "title": page_title or "Login Page (Skipped)",
+                        "content_type": ctype,
+                        "response_time_ms": resp_time_ms,
+                        "body_sample": "",
+                        "internal_links": [],
+                        "external_links": [],
+                    }
+                    pages[url] = skip_rec
+                    if run_id:
+                        try:
+                            db_record_page(run_id, skip_rec, db_path=db_path)
+                        except Exception:
+                            pass
+                print(f"[-] [Skipped login page - no credentials] {url} -> {final}")
+                emit(f"Skipped login page (no credentials): {final}", stage="crawling", pages_crawled=len(pages), queued=len(queue))
+                continue
+
+            record = {
+                "url": url,
+                "final_url": final,
+                "depth": depth,
+                "status": status_val,
+                "found_on": parent,
+                "title": page_title,
+                "content_type": ctype,
+                "response_time_ms": resp_time_ms,
+                "body_sample": html_body[:2000] if html_body else "",
+                "internal_links": [],
+                "external_links": [],
+            }
+
+            if 200 <= int(status_val) < 400 and is_html and same_site(final, base_domain, include_subdomains):
+                extracted_title, internal_links, external_links = _extract_links_and_meta(
+                    html_body, final, depth, url, base_domain
+                )
+                if extracted_title:
+                    record["title"] = extracted_title
+                record["internal_links"] = internal_links
+                record["external_links"] = external_links
+
+            pages[url] = record
             if run_id:
                 try:
-                    db_record_page(run_id, err_rec, db_path=db_path)
+                    db_record_page(run_id, record, db_path=db_path)
                 except Exception:
                     pass
-            print(f"[!] [error] {url}: {err_msg}")
-            continue
 
-        final = normalize(resp.url)
-        record = {
-            "url": url,
-            "final_url": final,
-            "depth": depth,
-            "status": resp.status_code,
-            "found_on": parent,
-            "title": "",
-            "content_type": resp.headers.get("Content-Type", ""),
-            "response_time_ms": resp_time_ms,
-            "body_sample": resp.text[:2000] if resp.text else "",
-            "internal_links": [],
-            "external_links": [],
-        }
-
-        ctype = record["content_type"]
-        if resp.status_code == 200 and "text/html" in ctype and same_site(final, base_domain, include_subdomains):
-            soup = BeautifulSoup(resp.text, "html.parser")
-            record["title"] = (soup.title.string or "").strip() if soup.title else ""
-
-            internal, external = set(), set()
-            for a in soup.find_all("a", href=True):
-                href = a["href"].strip()
-                if not href or href.startswith(("mailto:", "tel:", "javascript:", "#", "data:")):
-                    continue
-
-                link = normalize(urljoin(final, href))
-                parsed_link = urlparse(link)
-                if parsed_link.scheme not in ("http", "https"):
-                    continue
-
-                if same_site(link, base_domain, include_subdomains):
-                    if link.lower().endswith(SKIP_EXT):
-                        continue
-                    if not is_safe_link(link):
-                        continue
-                    internal.add(link)
-                    if link not in seen:
-                        seen.add(link)
-                        queue.append((link, depth + 1, url))
-                else:
-                    external.add(link)
-
-            record["internal_links"] = sorted(internal)
-            record["external_links"] = sorted(external)
-
-        pages[url] = record
-        if run_id:
-            try:
-                db_record_page(run_id, record, db_path=db_path)
-            except Exception:
-                pass
-
-        print(f"[{len(pages)}] (depth {depth}, queued {len(queue)}, {resp_time_ms}ms) {resp.status_code} {url}")
-        emit(
-            f"[{len(pages)}] {resp.status_code} {url} ({resp_time_ms}ms)",
-            stage="crawling",
-            pages_crawled=len(pages),
-            queued=len(queue),
-            current_url=url,
-            http_status=resp.status_code,
-        )
-        time.sleep(delay)
+            print(f"[{len(pages)}] (depth {depth}, queued {len(queue)}, {resp_time_ms}ms) {status_val} {url}")
+            emit(
+                f"[{len(pages)}] {status_val} {url} ({resp_time_ms}ms)",
+                stage="crawling",
+                pages_crawled=len(pages),
+                queued=len(queue),
+                current_url=url,
+                http_status=status_val,
+            )
+            if delay > 0:
+                time.sleep(delay)
+    finally:
+        _close_pw()
 
     return pages, run_id
 

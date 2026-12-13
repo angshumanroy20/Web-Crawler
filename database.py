@@ -611,7 +611,14 @@ def finish_run(run_id, db_path=DEFAULT_DB_PATH, status="completed", grade_overri
         elif page_count == 0:
             grade = "No Pages Crawled"
         elif scanned_count == 0:
-            grade = "Crawl Only (WCAG Not Scanned)"
+            cursor.execute("SELECT http_status FROM crawled_pages WHERE run_id = ?", (run_id,))
+            statuses = [str(r[0] or "") for r in cursor.fetchall()]
+            if statuses and all(s == "skipped_login" for s in statuses):
+                grade = "Skipped (Login Required - No Credentials)"
+            elif statuses and all(s.startswith("error:") or s == "blocked_by_robots" for s in statuses):
+                grade = "Unreachable / Network / Security Error"
+            else:
+                grade = "Crawl Only (WCAG Not Scanned)"
         elif violation_count == 0:
             grade = "WCAG AAA Compliant (Full Pass)"
         elif "WCAG A" not in level_counts and "WCAG AA" not in level_counts:
